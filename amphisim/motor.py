@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from math import tau
+from math import sqrt, tau
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -339,3 +339,60 @@ def advance(
     shaft = advance_shaft(shaft_speed_radps, bus.drive_Nm, load_Nm, motors.shaft_inertia_kg_m2,
                           dt_s, layout, film_inertia_kg_m2=film_inertia_kg_m2, step=step, time_s=time_s)
     return ElectricalStep(bus, shaft)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class LoadedBusCommand:
+    duty: NDArray[np.float64]
+    bus: BusSolution
+    iterations: int
+
+
+def feedforward_duties_on_loaded_bus(
+    shaft_speed_radps: ArrayLike, torque_Nm: ArrayLike, motors: SharedBus, *,
+    solve_bus: Callable[..., BusSolution] = solve_shared_bus,
+) -> LoadedBusCommand:
+    """Find feasible steady commands for the prescribed four speeds and shaft torques."""
+    speed = _channel_vector(shaft_speed_radps, "shaft_speed_radps")
+    torque = _channel_vector(torque_Nm, "torque_Nm")
+    if not np.isfinite([speed, torque]).all() or np.any(speed < 0) or np.any(torque < 0):
+        raise ValueError("feedforward speed and torque must be finite and nonnegative")
+    with np.errstate(over="ignore"):
+        current = torque / motors.ke_kt + motors.no_load_current_A
+    over_limit = np.flatnonzero(current > motors.current_limit_A)
+    if over_limit.size:
+        i = over_limit[0]
+        raise ValueError(f"{motors.rotor_ids[i]} needs {current[i]:g} A above the current limit")
+    with np.errstate(over="ignore"):
+        required_bus_V = (motors.ke_kt * speed + motors.winding_resistance_ohm * current) / motors.esc_gain
+    voltage = motors.battery.open_circuit_voltage_V
+    for iteration in range(1, 21):
+        if voltage <= 0:
+            raise ValueError("loaded bus has no positive supply voltage")
+        over_duty = np.flatnonzero(required_bus_V > voltage)
+        if over_duty.size:
+            i = over_duty[0]
+            raise ValueError(f"{motors.rotor_ids[i]} needs duty above 1 at bus voltage {voltage:g} V")
+        duty = required_bus_V / voltage
+        bus = solve_bus(duty, speed, motors, previous_bus_V=voltage)
+        if (not bus.converged or not np.isfinite([bus.bus_V, bus.residual_V]).all()
+            or bus.bus_V <= 0 or abs(bus.residual_V) >= _BUS_TOLERANCE_V):
+            raise ValueError(f"shared_bus returned an invalid trim voltage, residual {bus.residual_V:g} V")
+        if not np.isfinite(bus.I_A).all() or np.any(bus.I_A > motors.current_limit_A):
+            raise ValueError("shared_bus returned invalid or over-limit current during trim")
+        voltage_tolerance = 1e-9 if iteration < 20 else _BUS_TOLERANCE_V
+        if abs(bus.bus_V - voltage) < voltage_tolerance:
+            if np.any(required_bus_V > bus.bus_V + voltage_tolerance):
+                raise ValueError("target requires duty above 1 at the final loaded bus voltage")
+            return LoadedBusCommand(duty, bus, iteration)
+        voltage = bus.bus_V
+        if iteration == 19:
+            # At the requested current, deff=d and pack power is fixed. The higher
+            # root provides a final seed when the fixed-point update is too slow.
+            voc = motors.battery.open_circuit_voltage_V
+            power = float(required_bus_V @ current)
+            discriminant = 1 - 4 * (motors.battery.battery_resistance_ohm / voc) * (power / voc)
+            if not np.isfinite(discriminant) or discriminant < 0:
+                raise ValueError("battery has no real high-voltage equilibrium for the requested load")
+            voltage = 0.5 * voc * (1 + sqrt(discriminant))
+    raise ValueError(f"loaded-bus feedforward did not settle in 20 iterations (last voltage {voltage:g} V)")

@@ -16,6 +16,7 @@ from amphisim.core.clock import FixedClock
 from amphisim.core.types import constant_array
 from amphisim.motor import BatteryParams, MotorParams, SharedBus, solve_shared_bus
 from amphisim.propeller import PropellerMap
+from amphisim.simulation.initialize import trim_air
 from amphisim.vehicle.definition import DryBody, Geometry, ShaftLayout
 
 type Capability = tuple[str, str | bool]
@@ -26,6 +27,7 @@ _IMPLEMENTATIONS: Mapping[Capability, Implementation] = MappingProxyType({
     ("rigid_body", "numpy"): solve,
     ("powertrain", "shared_bus"): solve_shared_bus,
     ("static_map", "tabulated"): PropellerMap.lookup,
+    ("trim", "air_symmetric"): trim_air,
     ("motion_mode", "free"): partial(solve, mode="free"),
     ("motion_mode", "locked"): partial(solve, mode="locked"),
 })
@@ -42,10 +44,13 @@ class MissingCapabilities(ValueError):
 def _requested(snapshot: dict) -> tuple[Capability, ...]:
     scenario = snapshot["scenario"]
     models = snapshot["effective_models"]
+    trim = models["trim"]
+    if trim == "symmetric" and scenario["crossing"] == "hover" and scenario["near_water_model"] == "off":
+        trim = "air_symmetric"
     result = [
         ("rigid_body", "numpy"), ("motion_mode", scenario["motion_mode"]),
         ("powertrain", "shared_bus"), ("static_map", models["static_map"]),
-        ("trim", models["trim"]), ("reference_mode", scenario["reference"]["reference_mode"]),
+        ("trim", trim), ("reference_mode", scenario["reference"]["reference_mode"]),
         ("control_mode", scenario["control_mode"]), ("observation_mode", scenario["observation_mode"]),
         ("allocation", models["allocation"]), ("recording.level", scenario["recording"]["level"]),
     ]
@@ -175,6 +180,9 @@ def prepare(
             )
         except ValueError as error:
             raise ValueError(f"scenario {scenario_id!r}: {error}") from error
+    air_trim = ("trim", "air_symmetric")
+    if air_trim in required and registry[air_trim] is trim_air and propeller_map is None:
+        raise ValueError(f"scenario {scenario_id!r}: air trim requires a prepared reversible static propeller map")
     propulsion = snapshot["propulsion"]
     try:
         motor = MotorParams(**propulsion["motor"]["params"])

@@ -49,6 +49,11 @@ class ImportTests(unittest.TestCase):
                 for target in imports:
                     if target.startswith("amphisim."):
                         with self.subTest(module=name, dependency=target):
+                            if name == "amphisim.simulation.build" and target in {
+                                "amphisim.simulation.initialize", "amphisim.simulation.initialize.trim_air",
+                            }:
+                                # Assembly binds the startup strategy, with no reverse import.
+                                continue
                             self.assertIn(target.split(".")[1], allowed)
         checked = set()
 

@@ -23,3 +23,16 @@ def rotation_WB(quaternion_wxyz: ArrayLike) -> NDArray[np.float64]:
         [2 * (x*y + w*z), 1 - 2 * (x*x + z*z), 2 * (y*z - w*x)],
         [2 * (x*z - w*y), 2 * (y*z + w*x), 1 - 2 * (x*x + y*y)],
     ])
+
+
+def quaternion_from_zyx(roll_rad: float, pitch_rad: float, yaw_rad: float) -> NDArray[np.float64]:
+    """Construct the active body-to-world wxyz attitude from ZYX Euler angles."""
+    half = 0.5 * np.array([roll_rad, pitch_rad, yaw_rad])
+    cr, cp, cy = np.cos(half)
+    sr, sp, sy = np.sin(half)
+    return unit_quaternion([
+        cy * cp * cr + sy * sp * sr,
+        cy * cp * sr - sy * sp * cr,
+        cy * sp * cr + sy * cp * sr,
+        sy * cp * cr - cy * sp * sr,
+    ])
