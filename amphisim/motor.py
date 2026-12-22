@@ -8,6 +8,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from amphisim.core.types import constant_array
+from amphisim.vehicle.definition import ShaftLayout
 
 _BUS_TOLERANCE_V = 1e-8
 
@@ -244,3 +245,97 @@ def solve_shared_bus(
 
     return BusSolution(voltage, raw, current, effective, pack, drive, raw > limit, esc_loss,
                        error_residual, roots)
+
+
+_SPEED_FLOOR_RADPS = 1e-6
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ShaftStep:
+    omega_next_radps: NDArray[np.float64]
+    Qstep_Nm: NDArray[np.float64]
+    reaction_torque_B_Nm: NDArray[np.float64]
+    effective_inertia_kg_m2: NDArray[np.float64]
+    momentum_rate_Nm: NDArray[np.float64]
+    stop_reaction_Nm: NDArray[np.float64]
+    residual_Nm: NDArray[np.float64]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ElectricalStep:
+    bus: BusSolution
+    shaft: ShaftStep
+
+
+class ShaftSolveError(RuntimeError):
+    def __init__(self, step: int, time_s: float, channel: str, residual_Nm: float, reason: str):
+        self.step = step
+        self.time_s = time_s
+        self.channel = channel
+        self.residual_Nm = residual_Nm
+        super().__init__(f"{channel} step={step} t={time_s:g}s residual={residual_Nm:g} N·m: {reason}")
+
+
+def advance_shaft(
+    shaft_speed_radps: ArrayLike, drive_Nm: ArrayLike, load_Nm: ArrayLike,
+    shaft_inertia_kg_m2: ArrayLike, dt_s: float, layout: ShaftLayout, *,
+    film_inertia_kg_m2: ArrayLike | None = None, step: int = 0, time_s: float = 0.0,
+) -> ShaftStep:
+    """Advance with frozen quadratic drag and inertia over one interval, without mutating inputs."""
+    speed = _channel_vector(shaft_speed_radps, "shaft_speed_radps")
+    drive = _channel_vector(drive_Nm, "drive_Nm")
+    load = _channel_vector(load_Nm, "load_Nm")
+    dry_inertia = _channel_vector(shaft_inertia_kg_m2, "shaft_inertia_kg_m2")
+    film = np.zeros(4) if film_inertia_kg_m2 is None else _channel_vector(film_inertia_kg_m2, "film_inertia_kg_m2")
+    if not np.isfinite(dt_s) or dt_s <= 0:
+        raise ValueError("dt_s must be finite and positive")
+    invalid = np.flatnonzero(~np.isfinite([speed, drive, load, dry_inertia, film]).all(axis=0))
+    if invalid.size:
+        raise ShaftSolveError(step, time_s, layout.rotor_ids[invalid[0]], float("inf"), "nonfinite shaft input")
+    if np.any(speed < 0) or np.any(load < 0) or np.any(dry_inertia <= 0) or np.any(film < 0):
+        raise ValueError("shaft speed, load and film inertia must be nonnegative and dry inertia positive")
+
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        inertia = dry_inertia + film
+        step_per_inertia = dt_s / inertia
+        free = speed + step_per_inertia * drive
+        positive_free = np.maximum(0.0, free)
+        speed_scale = np.maximum(speed, _SPEED_FLOOR_RADPS)
+        drag = (load / speed_scale) / speed_scale
+        discriminant = 1 + 4 * (step_per_inertia * drag) * positive_free
+        next_speed = positive_free / (0.5 + 0.5 * np.sqrt(discriminant))
+        ratio = np.divide(next_speed, speed_scale, out=np.zeros_like(speed), where=load > 0)
+        Qstep = (load * ratio) * ratio
+        momentum_rate = (next_speed - speed) / step_per_inertia
+        stop = np.maximum(0.0, -free) / step_per_inertia
+        residual = momentum_rate - (drive - Qstep + stop)
+        reaction = -np.asarray(layout.spin) * (Qstep + momentum_rate)
+        # Account for differencing two nearly equal stored speeds at small dt.
+        roundoff = 8 * np.finfo(float).eps * (speed + next_speed) / step_per_inertia
+        torque_scale = np.maximum(1.0, np.maximum(np.abs(drive), np.maximum(Qstep, stop)))
+        # Reject steps whose stored speed cannot resolve a meaningful torque.
+        tolerance = 1e-10 * torque_scale + np.minimum(roundoff, 1e-8 * torque_scale)
+
+    finite = np.isfinite([inertia, free, discriminant, residual, reaction, tolerance]).all(axis=0)
+    failed = np.flatnonzero(~finite | (np.abs(residual) > tolerance))
+    if failed.size:
+        index = failed[0]
+        error = float(residual[index]) if finite[index] else float("inf")
+        raise ShaftSolveError(step, time_s, layout.rotor_ids[index], error, "shaft momentum balance failed")
+    return ShaftStep(next_speed, Qstep, reaction[:, None] * np.asarray(layout.axis_B),
+                     inertia, momentum_rate, stop, residual)
+
+
+def advance(
+    duty: ArrayLike, shaft_speed_radps: ArrayLike, load_Nm: ArrayLike, dt_s: float,
+    motors: SharedBus, layout: ShaftLayout, *, film_inertia_kg_m2: ArrayLike | None = None,
+    previous_bus_V: float | None = None, step: int = 0, time_s: float = 0.0,
+) -> ElectricalStep:
+    """Evaluate the bus at the current speed, then compute a shaft-state candidate."""
+    if layout.rotor_ids != motors.rotor_ids:
+        raise ValueError("shaft layout and shared bus must use the same rotor order")
+    bus = solve_shared_bus(duty, shaft_speed_radps, motors, previous_bus_V=previous_bus_V,
+                           step=step, time_s=time_s)
+    shaft = advance_shaft(shaft_speed_radps, bus.drive_Nm, load_Nm, motors.shaft_inertia_kg_m2,
+                          dt_s, layout, film_inertia_kg_m2=film_inertia_kg_m2, step=step, time_s=time_s)
+    return ElectricalStep(bus, shaft)

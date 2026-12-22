@@ -77,3 +77,27 @@ class DryBody:
         if np.linalg.eigvalsh(inertia)[0] <= 0:
             raise ValueError("dry inertia must be positive definite")
         object.__setattr__(self, "inertia_B", constant_array(inertia))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ShaftLayout:
+    """Body-frame thrust axes and rotation signs in the vehicle's fixed rotor order."""
+
+    rotor_ids: tuple[str, ...]
+    axis_B: ArrayLike
+    spin: ArrayLike
+
+    def __post_init__(self) -> None:
+        ids = tuple(self.rotor_ids)
+        axes = np.asarray(self.axis_B)
+        spin = np.asarray(self.spin)
+        if len(ids) != 4 or len(set(ids)) != 4:
+            raise ValueError("shaft layout requires four unique rotor IDs")
+        if (axes.shape != (4, 3) or axes.dtype.kind not in "fiu"
+            or not np.allclose(np.linalg.norm(axes.astype(np.float64), axis=1), 1.0, rtol=0, atol=1e-12)):
+            raise ValueError("shaft axes must be four finite unit vectors")
+        if spin.shape != (4,) or spin.dtype.kind not in "fiu" or not np.all(np.isin(spin, [-1, 1])):
+            raise ValueError("shaft spin must have four signs in {-1, +1}")
+        object.__setattr__(self, "rotor_ids", ids)
+        object.__setattr__(self, "axis_B", constant_array(axes))
+        object.__setattr__(self, "spin", constant_array(spin))

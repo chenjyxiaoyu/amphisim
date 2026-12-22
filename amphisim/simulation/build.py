@@ -16,7 +16,7 @@ from amphisim.core.clock import FixedClock
 from amphisim.core.types import constant_array
 from amphisim.motor import BatteryParams, MotorParams, SharedBus, solve_shared_bus
 from amphisim.propeller import PropellerMap
-from amphisim.vehicle.definition import DryBody, Geometry
+from amphisim.vehicle.definition import DryBody, Geometry, ShaftLayout
 
 type Capability = tuple[str, str | bool]
 type Implementation = Callable[..., object]
@@ -112,6 +112,7 @@ class PreparedModel:
     dry_body: DryBody
     propeller_map: PropellerMap | None
     powertrain: SharedBus
+    shaft_layout: ShaftLayout
 
     def manifest(self) -> dict:
         result = self._config.snapshot()
@@ -181,6 +182,13 @@ def prepare(
         powertrain = SharedBus(geometry.rotor_ids, (motor,) * len(geometry.rotor_ids), battery)
     except ValueError as error:
         raise ValueError(f"scenario {scenario_id!r}: invalid propulsion parameters: {error}") from error
+    try:
+        shaft_layout = ShaftLayout(
+            geometry.rotor_ids, [rotor["thrust_axis_body"] for rotor in vehicle["rotors"]],
+            [rotor["spin"] for rotor in vehicle["rotors"]],
+        )
+    except ValueError as error:
+        raise ValueError(f"scenario {scenario_id!r}: invalid rotor axes or spins: {error}") from error
     return PreparedModel(
         config, experiment_name, _freeze(snapshot),
         MappingProxyType({key: registry[key] for key in required}), clock,
@@ -190,4 +198,5 @@ def prepare(
         dry_body,
         propeller_map,
         powertrain,
+        shaft_layout,
     )
