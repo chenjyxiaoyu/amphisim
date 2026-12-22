@@ -13,6 +13,8 @@ class DiskGrid:
     offset_B: np.ndarray
     axis_B: np.ndarray
     radius_m: float
+    rings: int = 4
+    sectors: int = 12
 
     @classmethod
     def build(cls, axes_B: ArrayLike, radius_m: float, hub_ratio: float = 0.15,
@@ -34,7 +36,7 @@ class DiskGrid:
             np.cos(theta)[None, None, :, None] * e1[:, None, None, :]
             + np.sin(theta)[None, None, :, None] * e2[:, None, None, :]
         )
-        return cls(constant_array(offsets.reshape(axes.shape[0], -1, 3)), constant_array(axes), radius_m)
+        return cls(constant_array(offsets.reshape(axes.shape[0], -1, 3)), constant_array(axes), radius_m, rings, sectors)
 
     def kinematics(self, R_WB: ArrayLike, hub_W: ArrayLike, hub_velocity_W: ArrayLike,
                    angular_velocity_B: ArrayLike) -> tuple[np.ndarray, np.ndarray]:

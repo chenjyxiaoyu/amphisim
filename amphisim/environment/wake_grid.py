@@ -34,10 +34,14 @@ class WakeGrid:
         length = max(1., 2.5 * arm + 3 * radius)
         dx = max(.02, radius / 4, length / 50) / refinement
         m = ceil(length / dx)
+        return cls.from_spacing(dx, m, np.sqrt(gravity * radius))
+
+    @classmethod
+    def from_spacing(cls, dx, m, speed):
         axis = np.arange(-m, m + 1) * dx
         fraction = np.maximum(abs(axis)[:, None], abs(axis)[None, :]) / (m * dx)
         damping = 1.2 + 25 * np.maximum(0, (fraction - .72) / .28)**2
-        return cls(dx, m, np.sqrt(gravity * radius), constant_array(axis), constant_array(damping))
+        return cls(dx, m, speed, constant_array(axis), constant_array(damping))
 
     def initialize(self, center):
         zero = np.zeros_like(self.damping)

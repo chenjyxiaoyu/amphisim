@@ -118,10 +118,12 @@ def run_case(inputs, dt, wake, grid_scale, disk_scale):
     water = wet.water
     prop = model.propeller_map.params
     radius = prop.D/2
-    grid = water.grid if grid_scale == 1 else WakeGrid.build(radius,
-        np.linalg.norm(model.geometry.hub_arm_B[:, :2], axis=1).max(), model.dry_body.gravity_mps2,
-        refinement=grid_scale)
-    rings, sectors = round(4*disk_scale), round(12*disk_scale)
+    grid = water.grid
+    if grid_scale != 1:
+        half_cells = round(grid.half_cells * grid_scale)
+        spacing = grid.dx * grid.half_cells / half_cells
+        grid = WakeGrid.from_spacing(spacing, half_cells, grid.speed)
+    rings, sectors = round(wet.grid.rings*disk_scale), round(wet.grid.sectors*disk_scale)
     disk = wet.grid if disk_scale == 1 else DiskGrid.build(model.shaft_layout.axis_B, radius, prop.hubR,
                                                            rings=rings, sectors=sectors)
     if grid_scale != 1 or disk_scale != 1:
@@ -132,7 +134,7 @@ def run_case(inputs, dt, wake, grid_scale, disk_scale):
     result = simulate(model)
     settings = {"dt_s":dt, "wake_period_s":model.clock.wake_stride*dt,
                 "control_period_s":model.clock.control_period_s, "grid_dx_m":grid.dx,
-                "grid_cells":len(grid.axis), "rings":rings, "sectors":sectors, "model_digest":model.model_digest,
+                "grid_cells":len(grid.axis), "grid_half_width_m":grid.dx*grid.half_cells, "rings":rings, "sectors":sectors, "model_digest":model.model_digest,
                 "tables":model.manifest()["propulsion_sides"], "waves":water.spectrum_snapshot()}
     report = {"settings":settings,"status":result.status,"elapsed_s":perf_counter()-start,
               "rss_bytes":result.report.peak_rss_bytes,"failure":None if result.report.failure is None else asdict(result.report.failure)}
