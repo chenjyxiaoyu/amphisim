@@ -43,3 +43,17 @@ class NearWaterTests(unittest.TestCase):
         wet = evaluate(table, background_clearance_m=.01, wet_fraction=1, **kwargs)
         self.assertFalse(wet.applicable)
         self.assertEqual(wet.thrust_increment_N, 0)
+
+    def test_nonnode_loading_and_log_height_are_bilinear(self):
+        table = load_near_water(ROOT, "bai025")
+        radius = .0889
+        loading = .75 * table.disk_loading[0] + .25 * table.disk_loading[1]
+        h_ratio = np.sqrt(table.height_ratio[2] * table.height_ratio[3])
+        thrust = loading * np.pi * radius**2
+        result = evaluate(table, background_clearance_m=h_ratio*radius,
+                          radius_m=radius, air_thrust_N=thrust, air_torque_Nm=.05)
+        expected = .75 * table.gains[0, 2:4].mean(axis=0) + .25 * table.gains[1, 2:4].mean(axis=0)
+        np.testing.assert_allclose([result.thrust_increment_N, result.torque_increment_Nm],
+                                   expected * [thrust, .05], atol=1e-13, rtol=0)
+        self.assertFalse(result.loading_clipped)
+        self.assertFalse(result.height_clipped)

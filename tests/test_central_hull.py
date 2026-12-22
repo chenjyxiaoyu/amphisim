@@ -34,6 +34,9 @@ class CentralHullTests(unittest.TestCase):
         self.assertLess(central.terms.force_W[5, 2], 0)
         wet = WetGeometry(np.ones(1), np.array([.0006]), np.zeros(1), np.array([[.2,0,0]]), np.ones(1, bool))
         buoyancy = distributed_terms(wet, ("hull",), np.eye(3), 998, 9.80665)
+        adopted_fraction = wet.volume_m3.sum() / self.hull.displacement_m3
+        central = evaluate_central(self.hull, clearance_m=-.04, damping_fraction=adopted_fraction, **inputs)
+        np.testing.assert_array_equal(central.terms.moment_B[-1], [-1.5, 1.5, 0])
         combined = assemble(central.terms, buoyancy, added_mass_kg=central.added_mass_kg)
         terms = (central.terms, buoyancy)
         np.testing.assert_allclose(combined.force_W, sum(t.force_W[t.adopted].sum(axis=0) for t in terms))

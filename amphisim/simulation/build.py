@@ -221,6 +221,9 @@ def prepare(
     else:
         displacement = DisplacementGeometry.explicit(geometry,
             [item["semi_axes_m"] for item in segments], [item["orientation_wxyz"] for item in segments])
+        declared = vehicle["hull"]["displacement_m3"]
+        if declared <= 0 or not np.isclose(displacement.volume_m3.sum(), declared, rtol=1e-8, atol=0):
+            raise ValueError(f"scenario {scenario_id!r}: declared displacement does not match sealed sections")
     dry_body = DryBody(
         vehicle["mass_properties"]["dry_mass_kg"],
         vehicle["mass_properties"]["inertia_com_kg_m2"],

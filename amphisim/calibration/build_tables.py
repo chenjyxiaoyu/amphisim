@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -66,7 +67,8 @@ def load_exit_curve(project_root: Path):
         raise ValueError(f"invalid exit curve {name}: {error}") from error
 
 
-def load_near_water(project_root: Path, mode: str, air_density: float = 1.225):
+def load_near_water(project_root: Path, mode: str, air_density: float = 1.225, *,
+                    calibration_id: str = "near_water_bai_v1"):
     """Read Bai coefficients only for an enabled, supported profile."""
     from amphisim.propeller.near_water import NearWaterTable
 
@@ -75,7 +77,9 @@ def load_near_water(project_root: Path, mode: str, air_density: float = 1.225):
     if mode not in {"bai025", "bai056"}:
         raise ValueError("unknown near-water profile")
     root = project_root.resolve()
-    name = "configs/calibrations/near_water_bai_v1.json"
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", calibration_id):
+        raise ValueError("expected a safe near-water calibration ID")
+    name = f"configs/calibrations/{calibration_id}.json"
     path = (root / name).resolve()
     if not path.is_relative_to(root / "configs"):
         raise ValueError(f"table resource escapes configs: {name}")

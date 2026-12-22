@@ -42,18 +42,21 @@ class TransitionTests(unittest.TestCase):
                 np.testing.assert_allclose(result.used, np.minimum(previous, ceiling))
                 self.assertAlmostEqual(float(result.T_N), float(air.T_N + result.used[0] * (water.T_N-air.T_N)))
                 self.assertAlmostEqual(float(result.Q_Nm), float(air.Q_Nm + result.used[1] * (water.Q_Nm-air.Q_Nm)))
+                tau = np.sqrt((p.params.D / 2) / 9.80665) * (.25 + .5 * (result.target > result.used))
+                np.testing.assert_allclose(result.next_weight,
+                    result.used + (result.target-result.used)*(-np.expm1(-.001/tau)))
                 previous = result.next_weight
 
     def test_impulse_converges_for_prescribed_exit(self):
         for strategy in ("edge", "linear"):
             impulses = []
             for dt in (.004, .002, .001):
-                previous, impulse = None, 0.0
+                previous, impulse = None, np.zeros(2)
                 for t in np.arange(round(.4 / dt)) * dt:
                     r = evaluate(self.propeller, self.curve, 120, 119.887778, "exiting",
                                  -.12 + .6*t, dt, memory_scale=.5, previous_weight=previous,
                                  strategy=strategy, coupled=True)
-                    impulse += float(r.T_N) * dt
+                    impulse += np.array([float(r.T_N), float(r.Q_Nm)]) * dt
                     previous = r.next_weight
                 impulses.append(impulse)
-            self.assertLess(abs(impulses[2]-impulses[1]), abs(impulses[1]-impulses[0]))
+            np.testing.assert_array_less(abs(impulses[2]-impulses[1]), abs(impulses[1]-impulses[0]))

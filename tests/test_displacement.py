@@ -59,3 +59,17 @@ class DisplacementTests(unittest.TestCase):
         self.assertNotEqual(base.dry_body.mass_kg, loaded.dry_body.mass_kg)
         np.testing.assert_array_equal(base.displacement.volume_m3, loaded.displacement.volume_m3)
         np.testing.assert_array_equal(base.displacement.shape_B_m2, loaded.displacement.shape_B_m2)
+
+    def test_inverted_half_sphere_retains_world_buoyancy_and_flips_body_wet_centroid(self):
+        from amphisim.vehicle.definition import Geometry
+
+        centers = np.array([[.1, 0, 0]] + [[0, 0, 0]] * 4)
+        geometry = Geometry(("M1", "M2", "M3", "M4"), ("h", "a", "b", "c", "d"), np.zeros((4, 3)), centers)
+        displacement = DisplacementGeometry.explicit(geometry, [[.2,.2,.2]]+[[0,0,0]]*4, [[1,0,0,0]]*5)
+        rotation = np.diag([1, -1, -1])
+        wet = immerse(displacement, rotation, centers @ rotation.T, np.zeros(5), np.zeros((5, 2)))
+        np.testing.assert_allclose(wet.centroid_B[0], [.1, 0, .075])
+        self.assertEqual(wet.fraction[0], .5)
+        loads = assemble(distributed_terms(wet, geometry.section_ids, rotation, 998, 9.80665))
+        self.assertGreater(loads.force_W[2], 0)
+        self.assertAlmostEqual(loads.moment_B[1], .1 * loads.force_W[2])

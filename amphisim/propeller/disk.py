@@ -50,6 +50,8 @@ class DiskWetting:
     geometric_fraction: np.ndarray
     min_clearance_m: np.ndarray
     max_clearance_m: np.ndarray
+    sampled_min_clearance_m: np.ndarray
+    sampled_max_clearance_m: np.ndarray
     contact: np.ndarray
     hub_in_water: np.ndarray
     point_in_water: np.ndarray
@@ -72,5 +74,5 @@ def still_water_wetting(grid: DiskGrid, R_WB: ArrayLike, hub_clearance_m: ArrayL
     soft = np.clip((band_m - points) / (2 * band_m), 0, 1)
     lo, hi = h - span, h + span
     tolerance = 8 * np.finfo(float).eps * grid.radius_m
-    return DiskWetting(soft, soft.mean(axis=1), hard, lo, hi,
+    return DiskWetting(soft, soft.mean(axis=1), hard, lo, hi, points.min(axis=1), points.max(axis=1),
                        (lo <= tolerance) & (hi >= -tolerance), h < 0, points < 0)

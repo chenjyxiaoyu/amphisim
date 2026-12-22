@@ -25,6 +25,12 @@ class DirectionState:
     samples: tuple[tuple[float, float, float], ...] = ()
     deep_samples: tuple[tuple[float, float], ...] = ()
 
+    @property
+    def reference_source(self) -> str:
+        if self.reference_valid:
+            return "deep_window"
+        return "estimated" if self.reference_rpm is not None and self.reference_rpm > 0 else "conservative_endpoint"
+
 
 @dataclass(frozen=True, slots=True)
 class DirectionSample:
@@ -121,6 +127,7 @@ def evaluate(
     strategy: str = "edge", previous_weight=None, memory_scale: float = 0.0, coupled: bool = False,
     background_clearance_m=None, vortex_reference_m=0.0,
     ventilation: VentilationParams | None = None,
+    disk_wet_fraction=None,
 ) -> TransitionLoads:
     """Evaluate hub loads at actual rpm; return memory separately for the next step."""
     rpm, h, ref, state = np.broadcast_arrays(np.asarray(rpm, dtype=float), np.asarray(clearance_m, dtype=float),
@@ -146,6 +153,13 @@ def evaluate(
         entry_outside = np.zeros_like(rpm, dtype=bool)
     scalar = np.where(state == "submerged", 1.0, np.where(state == "dry", 0.0, wet_fraction(h, band)))
     scalar = np.where(state == "entering", entry, scalar)
+    if np.any(state == "undecided"):
+        if disk_wet_fraction is None:
+            raise ValueError("undecided direction requires a geometric disk wet fraction")
+        disk = np.broadcast_to(np.asarray(disk_wet_fraction, dtype=float), rpm.shape)
+        if not np.isfinite(disk).all() or np.any((disk < 0) | (disk > 1)):
+            raise ValueError("invalid disk wet fraction")
+        scalar = np.where(state == "undecided", disk, scalar)
     target = np.where((state == "exiting")[..., None], exit_weight, scalar[..., None])
     target = np.broadcast_to(target, (*rpm.shape, 2)).copy()
     if not coupled or memory_scale == 0 or previous_weight is None:
