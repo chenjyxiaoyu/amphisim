@@ -43,10 +43,24 @@ def metrics(history, acceptance, ids, direction):
         center = events.get((rotor, "local", direction, 1))
         for key in ("T", "Q"):
             impulses[f"{rotor}.{key}"] = None if center is None else impulse(t, history[key][:, i], center)
+    near_tangencies = []
+    for surface in ("local","background"):
+        height = history[f"height_{surface}_m"]
+        for i, rotor in enumerate(ids):
+            h = height[:, i]
+            hairpin = ((h[:-2]*h[2:] > 0) & (h[1:-1]*h[:-2] >= 0)
+                       & (abs(h[1:-1]) < .001) & (abs(h[1:-1]) <= abs(h[:-2]))
+                       & (abs(h[1:-1]) < abs(h[2:])))
+            for k in np.flatnonzero(hairpin) + 1:
+                near_tangencies.append(dict(rotor=rotor,surface=surface,time_s=t[k],clearance_m=h[k]))
+    for (rotor,surface,sign,n), center in events.items():
+        for channel in ("T","Q"):
+            impulses[f"{rotor}.{surface}.{sign}.{n}.{channel}"] = impulse(
+                t,history[channel][:,ids.index(rotor)],center)
     v = history["velocity_world_mps"][:, 2]
     return {"position_m": pos[-1], "quaternion_wxyz": history["quaternion_wxyz"][-1],
             "minimum_vertical_velocity_mps": float(v.min()), "peak_tilt_deg": float(tilt.max()),
-            "peak_tilt_time_s": t[tilt.argmax()], "crossings": acceptance["crossings"], "impulses": impulses,
+            "near_tangencies": near_tangencies, "peak_tilt_time_s": t[tilt.argmax()], "crossings": acceptance["crossings"], "impulses": impulses,
             "peaks": {key: dict(zip(ids, np.max(np.abs(history[key]), axis=0))) for key in ("T", "Q", "I")},
             "peak_times_s": {key: dict(zip(ids, t[np.argmax(np.abs(history[key]), axis=0)])) for key in ("T","Q","I")},
             "saturated_s": float(np.sum(np.diff(t)*np.any(history["command_limited"][:-1], axis=1))),
@@ -82,15 +96,17 @@ def compare(coarse, fine):
                     yield key, value
         left, right = dict(flatten(a[field])), dict(flatten(b[field]))
         differences[field] = {}
-        for key, val in left.items():
-            ref = right[key]
+        for key in sorted(left.keys() | right.keys()):
+            val, ref = left.get(key), right.get(key)
             if val is None or ref is None:
                 differences[field][key] = None
                 investigate.append(field+"."+key+".missing")
             else:
-                absolute_floor = 1e-6 if "Q" in key else 1e-4
+                absolute_floor = 1e-6 if "Q" in key.split(".") else 1e-4
                 differences[field][key] = check(field+"."+key, val-ref,max(absolute_floor, fraction*abs(ref)))
-    return {"position_distance_m":pos, "tilt_difference_deg":tilt, "paired":events, "unpaired":unmatched,
+    qa, qb = (np.asarray(x["quaternion_wxyz"]) for x in (a,b))
+    rotation_difference = np.rad2deg(2*np.arccos(np.clip(abs(qa@qb)/(np.linalg.norm(qa)*np.linalg.norm(qb)),0,1)))
+    return {"terminal_rotation_distance_deg":rotation_difference, "position_distance_m":pos, "tilt_difference_deg":tilt, "paired":events, "unpaired":unmatched,
             **differences, "investigate":investigate}
 
 

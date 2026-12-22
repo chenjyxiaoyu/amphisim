@@ -12,7 +12,7 @@ class ConvergenceTest(unittest.TestCase):
 
     def test_pairing_preserves_missing_occurrence(self):
         def snapshot(times):
-            return {"metrics":{"position_m":[0,0,0],"peak_tilt_deg":0, "peaks":{}, "impulses":{},
+            return {"metrics":{"quaternion_wxyz":[1,0,0,0],"position_m":[0,0,0],"peak_tilt_deg":0, "peaks":{}, "impulses":{},
                 "crossings":{"local":{"M1":[{"direction":"exit","occurrence":i+1,"time_s":t}
                                           for i,t in enumerate(times)]}}}}
         result = compare(snapshot([1.,2.]),snapshot([1.004]))
