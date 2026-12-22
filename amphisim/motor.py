@@ -54,6 +54,7 @@ class SharedBus:
     shaft_inertia_kg_m2: NDArray[np.float64] = field(init=False)
     esc_gain: NDArray[np.float64] = field(init=False)
     current_limit_A: NDArray[np.float64] = field(init=False)
+    equal_shaft_inertia: bool = field(init=False)
 
     def __post_init__(self) -> None:
         ids = tuple(self.rotor_ids)
@@ -62,6 +63,7 @@ class SharedBus:
             raise ValueError("shared bus requires four unique rotor IDs and four motors")
         object.__setattr__(self, "rotor_ids", ids)
         object.__setattr__(self, "motor_params", params)
+        object.__setattr__(self, "equal_shaft_inertia", len({motor.shaft_inertia_kg_m2 for motor in params}) == 1)
         ke = constant_array([(60 / tau) / motor.kv_rpm_per_V for motor in params])
         if not np.isfinite(ke).all():
             raise ValueError("motor KV produces a nonfinite torque or back-EMF constant")
@@ -280,7 +282,7 @@ def advance_shaft(
     shaft_speed_radps: ArrayLike, drive_Nm: ArrayLike, load_Nm: ArrayLike,
     shaft_inertia_kg_m2: ArrayLike, dt_s: float, layout: ShaftLayout, *,
     film_inertia_kg_m2: ArrayLike | None = None, step: int = 0, time_s: float = 0.0,
-    representative: bool = False,
+    representative: bool = False, equal_shaft_inertia: bool = False,
 ) -> ShaftStep:
     """Advance with frozen quadratic drag and inertia over one interval, without mutating inputs."""
     speed = _channel_vector(shaft_speed_radps, "shaft_speed_radps")
@@ -297,8 +299,9 @@ def advance_shaft(
         raise ValueError("shaft speed, load and film inertia must be nonnegative and dry inertia positive")
 
     if representative:
-        if any(not np.allclose(values, values[0], atol=1e-12, rtol=0)
-               for values in (speed, drive, load, dry_inertia, film)):
+        dynamic = (speed, drive, load, film)
+        inputs = dynamic if equal_shaft_inertia else (*dynamic, dry_inertia)
+        if any(not np.allclose(values, values[0], atol=1e-12, rtol=0) for values in inputs):
             raise ValueError("representative shaft requires four identical loads and shaft inputs")
         speed, drive, load, dry_inertia, film = (values[:1] for values in (speed, drive, load, dry_inertia, film))
 
@@ -350,7 +353,7 @@ def advance(
                            step=step, time_s=time_s)
     shaft = advance_shaft(shaft_speed_radps, bus.drive_Nm, load_Nm, motors.shaft_inertia_kg_m2,
                           dt_s, layout, film_inertia_kg_m2=film_inertia_kg_m2, step=step, time_s=time_s,
-                          representative=representative)
+                          representative=representative, equal_shaft_inertia=motors.equal_shaft_inertia)
     return ElectricalStep(bus, shaft)
 
 

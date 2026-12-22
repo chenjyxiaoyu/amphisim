@@ -63,7 +63,7 @@ class StaticReplayTests(unittest.TestCase):
         import json
         from tempfile import TemporaryDirectory
 
-        from amphisim.simulation.checkpoint import load_checkpoint
+        from amphisim.six_dof import checkpoint_snapshot, load_checkpoint
 
         options = {"timing": {"dt_s": 0.002, "duration_s": 0.04, "control_period_s": 0.008},
                    "reference": {"reference_start_s": 0., "reference_duration_s": 0.04,
@@ -75,7 +75,7 @@ class StaticReplayTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             for k in (3, 4, 5):
                 path = Path(directory) / "checkpoint.json"
-                path.write_text(json.dumps(states[k].snapshot()))
+                path.write_text(json.dumps(checkpoint_snapshot(states[k])))
                 checkpoint = load_checkpoint(path)
                 resumed = simulate(prepared, resume=checkpoint)
                 self.assertEqual(resumed.status, "complete", resumed.report.failure)

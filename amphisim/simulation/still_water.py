@@ -6,10 +6,10 @@ import numpy as np
 
 from amphisim.hydrodynamics.buoyancy import distributed_terms, immerse
 from amphisim.hydrodynamics.hull_loads import CentralHull, evaluate_central
-from amphisim.propeller.disk import DiskGrid, still_water_wetting
-from amphisim.propeller.entry import VentilationParams
+from amphisim.propeller.disk import DiskGrid, DiskWetting, still_water_wetting
+from amphisim.propeller.entry import Cavitation, VentilationParams
 from amphisim.propeller.exit import ExitCurve
-from amphisim.propeller.transition import DirectionState, classify, evaluate
+from amphisim.propeller.transition import DirectionSample, TransitionLoads, classify, evaluate
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,6 +20,16 @@ class StillWaterBindings:
     depth_law: str
     ventilation: VentilationParams | None
     empirical_film: bool
+
+
+@dataclass(frozen=True, slots=True)
+class StillWaterDiagnostics:
+    hub_clearance_m: np.ndarray
+    disk: DiskWetting
+    directions: tuple[DirectionSample, ...]
+    detection: np.ndarray
+    added_mass_kg: float
+    hull_fraction: float
 
 
 def buoyancy(model, points):
@@ -46,13 +56,24 @@ def sample(model, state, points, rpm, time_s):
         min_local_m=float(disk.sampled_min_clearance_m[i]), max_local_m=float(disk.sampled_max_clearance_m[i]),
         max_background_m=float(disk_points[i, :, 2].max()), rpm=float(rpm[i]), radius_m=radius, band_m=band,
     ) for i in range(1 if representative else 4))
+    count = len(directions)
+    loads = evaluate(prop, binding.curve, rpm[:count], [item.candidate.reference_rpm or 0.0 for item in directions],
+                     [item.regime for item in directions], clearance[:count], model.clock.dt_s,
+                     gravity_mps2=model.dry_body.gravity_mps2, strategy=binding.depth_law,
+                     ventilation=binding.ventilation, disk_wet_fraction=disk.wet_fraction[:count])
     if representative:
         directions *= 4
-    candidates = tuple(item.candidate for item in directions)
-    loads = evaluate(prop, binding.curve, rpm, [item.reference_rpm or 0.0 for item in candidates],
-                     [item.regime for item in directions], clearance, model.clock.dt_s,
-                     gravity_mps2=model.dry_body.gravity_mps2, strategy=binding.depth_law,
-                     ventilation=binding.ventilation, disk_wet_fraction=disk.wet_fraction)
+
+        def repeat(channel):
+            return np.repeat(channel, 4, axis=0)
+
+        cav = loads.cavitation
+        loads = TransitionLoads(
+            repeat(loads.T_N), repeat(loads.Q_Nm), repeat(loads.target), repeat(loads.used),
+            repeat(loads.next_weight), repeat(loads.fr), repeat(loads.fr_outside),
+            repeat(loads.rpm_clipped), repeat(loads.entry_outside),
+            None if cav is None else Cavitation(repeat(cav.sigma), repeat(cav.valid), repeat(cav.factor)),
+        )
     wet, static = buoyancy(model, points)
     hull = evaluate_central(binding.hull, clearance_m=state.body.position_W[2],
                             velocity_W=state.body.velocity_W, angular_velocity_B=state.body.angular_velocity_B,

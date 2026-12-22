@@ -14,6 +14,7 @@ import numpy as np
 from amphisim.results.assessment import assess
 from amphisim.results.comparison import difference_window
 from amphisim.results.recording import History, Recorder
+from amphisim.results.schema import REGIME_CODE
 from amphisim.simulation.build import PreparedModel
 from amphisim.simulation.checkpoint import Checkpoint, restore
 from amphisim.simulation.initialize import TrimReport, initialize
@@ -61,7 +62,7 @@ def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
     bus = view.electrical.bus
     loads = view.loads
     terms = loads.terms
-    return {
+    row = {
         "t": view.t_s,
         "position_world_m": body.position_W,
         "velocity_world_mps": body.velocity_W,
@@ -89,8 +90,25 @@ def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
         "effective_inertia": view.body_solution.effective_inertia,
         "acceleration_world_mps2": view.body_solution.acceleration_W,
         "solve_residual": view.body_solution.residual,
-        **(view.wet_diagnostics or {}),
-    }, tuple(term_id for batch in terms for term_id in batch.ids)
+    }
+    wet = view.wet_diagnostics
+    if wet is not None:
+        command = view.control_command
+        limited = np.zeros(4, dtype=bool) if command is None else command.limited
+        row.update({
+            "height_background_m": wet.hub_clearance_m, "height_local_m": wet.hub_clearance_m,
+            "disk_wet_fraction": wet.disk.wet_fraction, "disk_min_clearance_m": wet.disk.min_clearance_m,
+            "disk_max_clearance_m": wet.disk.max_clearance_m, "wet_detection": wet.detection,
+            "ref_valid": [item.candidate.reference_valid for item in wet.directions],
+            "wet_reference_rpm": [item.candidate.reference_rpm or 0.0 for item in wet.directions],
+            "regime": [REGIME_CODE[item.regime] for item in wet.directions],
+            "weight_target": view.propeller.target, "weight_used": view.propeller.used,
+            "exit_fr_outside": view.propeller.fr_outside & np.array([item.regime == "exiting" for item in wet.directions]),
+            "added_mass_kg": wet.added_mass_kg, "hull_displaced_fraction": wet.hull_fraction,
+            "reference_position_world_m": view.reference.position_W,
+            "command_limited": limited, "limit_reason": np.full(4, 2) if command is None else limited.astype(int),
+        })
+    return row, tuple(term_id for batch in terms for term_id in batch.ids)
 
 
 def _failure(error: Exception, phase: str, index: int, time_s: float) -> RunFailure:
@@ -220,10 +238,13 @@ def simulate(
     peak_rss_bytes = int(peak_rss if sys.platform == "darwin" else peak_rss * 1024)
     phase_ns["total"] = perf_counter_ns() - started
     window = None
-    if failure is not None and model.wet_step is not None:
-        window = difference_window(failure.step - first, channel=failure.channel or failure.phase,
-                                   committed={} if history is None else history.arrays)
-        window["first_sample_step"] = first
+    if model.wet_step is not None:
+        anomaly = asdict(failure) if failure is not None else (acceptance or {}).get("first_failure")
+        if anomaly is not None and anomaly.get("step") is not None:
+            window = difference_window(anomaly["step"] - first,
+                                       channel=anomaly.get("channel") or anomaly.get("check") or anomaly["phase"],
+                                       committed={} if history is None else history.arrays)
+            window["first_sample_step"] = first
     report = RunReport(MappingProxyType(phase_ns), peak_rss_bytes, failure, acceptance, window)
     checkpoint = None
     if model.model_digest is not None and state is not None and last_valid != intervals:

@@ -1,13 +1,9 @@
 """Versioned, portable snapshots of the next sample to evaluate."""
 
-from dataclasses import asdict, dataclass
-import json
-from pathlib import Path
+from dataclasses import dataclass
 
 import numpy as np
 
-from amphisim.core.types import BodyState
-from amphisim.propeller.transition import DirectionState
 from amphisim.simulation.state import RunState
 
 
@@ -15,30 +11,6 @@ from amphisim.simulation.state import RunState
 class Checkpoint:
     model_digest: str
     state: RunState
-
-    def snapshot(self) -> dict:
-        from amphisim.results.six_dof import json_ready
-
-        return {"schema_version": 1, "model_digest": self.model_digest, "state": json_ready(asdict(self.state))}
-
-
-def load_checkpoint(path: str | Path) -> Checkpoint:
-    """Read a JSON restart without evaluating any model or loading executable objects."""
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        if data["schema_version"] != 1:
-            raise ValueError("unsupported checkpoint version")
-        state = data["state"]
-        state["body"] = BodyState(**state["body"])
-        state["directions"] = tuple(DirectionState(
-            **{**item, "samples": tuple(map(tuple, item["samples"])),
-               "deep_samples": tuple(map(tuple, item["deep_samples"]))},
-        ) for item in state["directions"])
-        checkpoint = Checkpoint(data["model_digest"], RunState(**state))
-        return checkpoint
-    except (KeyError, TypeError, ValueError) as error:
-        raise ValueError(f"invalid checkpoint: {error}") from error
-
 
 def restore(model, checkpoint: Checkpoint) -> RunState:
     """Require full model identity and valid committed clock and wet state."""

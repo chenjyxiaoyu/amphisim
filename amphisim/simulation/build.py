@@ -220,6 +220,12 @@ class PreparedModel:
             }
         if self.wet_step is not None:
             result["model_version"] = "still_water_v1"
+            result["observations"] = {
+                "body_and_shaft": "ideal_committed_state",
+                "medium": "filtered_still_water_hub_clearance",
+                "control_buoyancy": "current_distributed_buoyancy",
+                "control_added_mass": "current_centered_static_water_inertia",
+            }
             result["model_digest"] = self.model_digest
             result["capability_gaps"] = ["waves", "wake", "retained_hull_film", "blade_film",
                                          "near_water", "sectional_hydrodynamics", "sensor_observations"]
@@ -247,6 +253,12 @@ def prepare(
     if wet:
         registry.update(_STILL_IMPLEMENTATIONS)
     if implementations is not None:
+        bound_wet = _STILL_IMPLEMENTATIONS.keys() - {
+            ("motion_mode", "heave"), ("trim", "symmetric"), ("control_mode", "pid"),
+            ("reference_mode", "smooth"), ("allocation", "bus_checked"),
+        }
+        if wet and bound_wet.intersection(implementations):
+            raise ValueError("the still-water physical capabilities use the built-in bindings")
         registry.update(implementations)
     required = _requested(snapshot, fixed_duty=fixed_duty)
     missing = tuple(key for key in required if not callable(registry.get(key)))

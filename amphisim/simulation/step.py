@@ -1,4 +1,4 @@
-"""One dry-air step from committed inputs to a validated sample."""
+"""Evaluate a physics sample and construct its validated next-state candidate."""
 
 from dataclasses import dataclass, field
 from math import tau
@@ -11,7 +11,8 @@ from amphisim.control.observations import Observation
 from amphisim.core.types import BodyLoads, BodySolution, BodyState, Reference, constant_array
 from amphisim.motor import ElectricalStep, advance as advance_motor
 from amphisim.propeller import PropellerLoad
-from amphisim.simulation.still_water import sample as sample_still
+from amphisim.simulation.still_water import StillWaterDiagnostics, sample as sample_still
+from amphisim.propeller.transition import TransitionLoads
 from amphisim.simulation.state import RunState
 from amphisim.vehicle.assembly import assemble, rotor_terms
 from amphisim.vehicle.geometry import Kinematics, kinematics
@@ -32,7 +33,7 @@ class StepView:
     current: RunState
     reference: Reference | None
     kinematics: Kinematics
-    propeller: PropellerLoad
+    propeller: PropellerLoad | TransitionLoads
     observation: Observation
     duty: NDArray[np.float64]
     electrical: ElectricalStep
@@ -40,7 +41,7 @@ class StepView:
     body_solution: BodySolution
     control_updated: bool
     control_command: AirCommand | None
-    wet_diagnostics: dict | None = None
+    wet_diagnostics: StillWaterDiagnostics | None = None
 
 
 class StepError(RuntimeError):
@@ -110,26 +111,7 @@ def step(
         hull_fraction = hull.displaced_fraction
         clearance = points.hub_W[:, 2]
         wet_detection = wet_detection + ((clearance < 0) - wet_detection) * model.wet_detection_alpha
-        table = model.propeller_map.table
-        water = wet_detection > 0.5
-        pid_options = {
-            "buoyancy_N": float(buoyancy.force_W[:, 2].sum()),
-            "added_mass_kg": extra_mass,
-            "inverse": lambda thrust: table.inverse(thrust, water),
-            "max_thrust_N": table.thrust_limit(water),
-        }
-        diagnostics = {
-            "height_background_m": clearance, "height_local_m": clearance,
-            "disk_wet_fraction": disk.wet_fraction, "disk_min_clearance_m": disk.min_clearance_m,
-            "disk_max_clearance_m": disk.max_clearance_m, "wet_detection": wet_detection,
-            "ref_valid": valid, "wet_reference_rpm": [item.reference_rpm or 0.0 for item in directions],
-            "regime": [("dry", "entering", "submerged", "exiting", "undecided").index(item.regime)
-                       for item in samples],
-            "weight_target": propeller.target, "weight_used": propeller.used,
-            "exit_fr_outside": propeller.fr_outside & np.array([item.regime == "exiting" for item in samples]),
-            "added_mass_kg": extra_mass, "hull_displaced_fraction": hull_fraction,
-            "reference_position_world_m": reference.position_W,
-        }
+        diagnostics = StillWaterDiagnostics(clearance, disk, samples, wet_detection, extra_mass, hull_fraction)
         version = "still_transition_v1"
     else:
         propeller = bindings.lookup_air(workspace._shaft_rpm)
@@ -142,6 +124,15 @@ def step(
     if model.pid is None:
         command = bindings.command(state.duty)
     elif index % model.clock.control_stride == 0:
+        if wet:
+            table = model.propeller_map.table
+            water = wet_detection > 0.5
+            pid_options = {
+                "buoyancy_N": float(buoyancy.force_W[:, 2].sum()),
+                "added_mass_kg": extra_mass,
+                "inverse": lambda thrust: table.inverse(thrust, water),
+                "max_thrust_N": table.thrust_limit(water),
+            }
         control_command, integral = model.pid(
             observation, reference, integral, model.clock.control_period_s, **pid_options,
         )

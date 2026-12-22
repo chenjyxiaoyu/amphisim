@@ -16,9 +16,35 @@ from amphisim.results.six_dof import (
     ArchiveCancelled, json_ready, reserve_output_dir, write_archive, write_incomplete,
 )
 from amphisim.simulation.build import prepare
-from amphisim.simulation.checkpoint import load_checkpoint, restore
+from amphisim.simulation.checkpoint import Checkpoint, restore
+from amphisim.simulation.state import RunState
+from amphisim.core.types import BodyState
+from amphisim.propeller.transition import DirectionState
 from amphisim.simulation.run import simulate
 from amphisim.visualization.plots import render_hover
+
+
+def checkpoint_snapshot(checkpoint: Checkpoint) -> dict:
+    return {"schema_version": 1, "model_digest": checkpoint.model_digest,
+            "state": json_ready(asdict(checkpoint.state))}
+
+
+def load_checkpoint(path: str | Path) -> Checkpoint:
+    """Read a JSON restart without evaluating any model or loading executable objects."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if data["schema_version"] != 1:
+            raise ValueError("unsupported checkpoint version")
+        state = data["state"]
+        state["body"] = BodyState(**state["body"])
+        state["directions"] = tuple(DirectionState(
+            **{**item, "samples": tuple(map(tuple, item["samples"])),
+               "deep_samples": tuple(map(tuple, item["deep_samples"]))},
+        ) for item in state["directions"])
+        checkpoint = Checkpoint(data["model_digest"], RunState(**state))
+        return checkpoint
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"invalid checkpoint: {error}") from error
 
 
 def _metadata(model, result) -> dict:
@@ -114,9 +140,9 @@ def execute(options, *, resource_root: Path, cancelled) -> tuple[int, dict]:
     report = None
     diagnostics = {}
     if result.initial_checkpoint is not None:
-        diagnostics["initial_checkpoint.json"] = result.initial_checkpoint.snapshot()
+        diagnostics["initial_checkpoint.json"] = checkpoint_snapshot(result.initial_checkpoint)
     if result.checkpoint is not None:
-        diagnostics["checkpoint.json"] = result.checkpoint.snapshot()
+        diagnostics["checkpoint.json"] = checkpoint_snapshot(result.checkpoint)
     if result.report.failure_window is not None:
         diagnostics["first_failure_window.json"] = result.report.failure_window
     if cancelled() and meta["status"] == "complete":

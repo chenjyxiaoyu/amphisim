@@ -47,6 +47,9 @@ FIELDS = MappingProxyType({
 })
 
 
+REGIME_CODE = MappingProxyType({"dry": 0, "entering": 1, "submerged": 2, "exiting": 3, "undecided": 4})
+
+
 WET_FIELDS = MappingProxyType({
     **FIELDS,
     "T": Field("N", "adopted rotor thrust at committed shaft speed", (4,)),
@@ -59,6 +62,8 @@ WET_FIELDS = MappingProxyType({
     "wet_detection": Field("1", "filtered hub wet detection", (4,)),
     "ref_valid": Field("1", "deep-water window confirmed", (4,), "bool"),
     "wet_reference_rpm": Field("rpm", "available deep-water reference", (4,)),
+    "command_limited": Field("1", "allocation restricted thrust at the current control tick", (4,), "bool"),
+    "limit_reason": Field("1", "0 unrestricted, 1 bounded allocation, 2 held command", (4,)),
     "regime": Field("1", "0 dry, 1 entering, 2 submerged, 3 exiting, 4 undecided", (4,)),
     "weight_target": Field("1", "target water weights for thrust and torque", (4, 2)),
     "weight_used": Field("1", "adopted water weights for thrust and torque", (4, 2)),

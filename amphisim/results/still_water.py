@@ -108,12 +108,6 @@ def assess_still(history, manifest):
             peak_added_mass_kg=float(history["added_mass_kg"].max()),
         )
         local = [e["time_s"] for batch in crossings["local"].values() for e in batch]
-        if direction == "entry" and "transport.central" in term_ids:
-            transport = history["force_terms_world_N"][:, term_ids.index("transport.central"), 2]
-            peak = int(transport.argmax())
-            metrics["peak_entry_growth_force_N"] = float(transport[peak])
-            metrics["entry_growth_peak_time_s"] = float(t[peak])
-            metrics["added_mass_at_entry_growth_peak_kg"] = float(history["added_mass_kg"][peak])
         if direction == "exit" and local:
             weight = resolved["vehicle"]["mass_properties"]["dry_mass_kg"] * resolved["environment"]["gravity_mps2"]
             upward = (1 - 2 * np.sum(q[:, 1:3]**2, axis=1)) * history["T"].sum(axis=1)
@@ -131,20 +125,27 @@ def assess_still(history, manifest):
         if local:
             left = max(0, np.searchsorted(t, min(local) - 0.15))
             right = min(n, np.searchsorted(t, max(local) + 0.15, side="right"))
+            if direction == "entry" and "transport.central" in term_ids:
+                transport = history["force_terms_world_N"][left:right, term_ids.index("transport.central"), 2]
+                peak = left + int(transport.argmax())
+                metrics["peak_entry_growth_force_N"] = float(transport.max())
+                metrics["entry_growth_peak_time_s"] = float(t[peak])
+                metrics["added_mass_at_entry_growth_peak_kg"] = float(history["added_mass_kg"][peak])
+                metrics["crossing_peak_added_mass_kg"] = float(history["added_mass_kg"][left:right].max())
             metrics["crossing_window"] = {"first_step": round(t[left] / dt), "last_step": round(t[right-1] / dt),
                                           "first_time_s": t[left], "last_time_s": t[right-1]}
             metrics["rotor_extrema"] = {}
-            for channel in ("T", "Q", "rpm", "I"):
+            for name, channel in (("T", "T"), ("Q", "Q"), ("rpm", "rpm"), ("minimum_rpm", "rpm"), ("I", "I")):
                 window = history[channel][left:right]
-                extrema = np.argmin(window, axis=0) if channel == "rpm" else np.argmax(window, axis=0)
-                metrics["rotor_extrema"][channel] = {
+                extrema = np.argmin(window, axis=0) if name == "minimum_rpm" else np.argmax(window, axis=0)
+                metrics["rotor_extrema"][name] = {
                     rotor: {"value": float(window[k, j]), "time_s": float(t[left + k]),
                             "step": round(t[left + k] / dt)}
                     for j, (rotor, k) in enumerate(zip(ids, extrema, strict=True))
                 }
             peak = left + np.argmax(abs(history["acceleration_world_mps2"][left:right, 2]))
             metrics["crossing_rpm_drop"] = {
-                rotor: float(history["rpm"][left, j] - metrics["rotor_extrema"]["rpm"][rotor]["value"])
+                rotor: float(history["rpm"][left, j] - metrics["rotor_extrema"]["minimum_rpm"][rotor]["value"])
                 for j, rotor in enumerate(ids)
             }
             metrics["vertical_acceleration_extremum"] = {
