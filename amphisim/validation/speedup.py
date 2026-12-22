@@ -11,6 +11,8 @@ import sys
 from time import perf_counter
 from zipfile import ZipFile
 
+import numpy as np
+
 from amphisim.validation.cases import BENCHMARK_CASE
 from amphisim.validation.comparison import compare_archives
 
@@ -41,24 +43,67 @@ def benchmark(reference, frozen, output):
             case = json.loads((target / BENCHMARK_CASE / "case.json").read_text())
             archive = target / BENCHMARK_CASE / "archive"
             base = frozen / BENCHMARK_CASE / "archive"
-            equal = all(members(archive / file) == members(base / file)
-                        for file in ("history.npz", "wake_grid.npz"))
-            if not equal:
-                compare_archives(base, archive, target / "first_difference.json")
-                raise ValueError(f"archive mismatch: {target}")
+            verify(base, archive, target)
             rows.append(dict(index=index, version=label, wall_s=wall, execute_s=case["execute_ns"]/1e9,
                              rss_bytes=case["peak_rss_bytes"], phase_ns=case["job_phase_ns"]))
             (output / "measurements.json").write_text(json.dumps(rows, indent=2))
-    medians = {}
+    summarize(output)
+    regressions(frozen, output)
+
+
+def verify(base, archive, target):
+    for file in ("history.npz", "wake_grid.npz"):
+        if not (base / file).exists() and not (archive / file).exists():
+            continue
+        a, b = members(base / file), members(archive / file)
+        if a != b:
+            name = next(key for key in sorted(a.keys() | b.keys()) if a.get(key) != b.get(key))
+            mismatch = {"file": file, "member": name}
+            if name in a and name in b:
+                with np.load(base / file) as old, np.load(archive / file) as new:
+                    x, y = old[name[:-4]], new[name[:-4]]
+                    if x.shape == y.shape and np.any(x != y):
+                        mismatch["index"] = np.unravel_index(np.argmax(x != y), x.shape)
+            (target / "first_difference.json").write_text(json.dumps(mismatch, default=int))
+            if file == "history.npz":
+                compare_archives(base, archive, target / "step_window.json")
+            raise ValueError(f"archive mismatch: {target}")
+    if json.loads((archive / "assessment.json").read_text()) != json.loads((base / "assessment.json").read_text()):
+        raise ValueError(f"assessment mismatch: {target}")
+
+
+def regressions(frozen, output):
+    for name in ("still_exit", "travel_exit", "dynamic_wake_exit", "sectional_exit"):
+        target = output / ("regression-" + name)
+        subprocess.run([sys.executable, "-m", "amphisim.validation.benchmarks", "--inputs",
+                        str(frozen / "inputs"), "--case", name, "--output-dir", str(target)], check=True)
+        verify(frozen / name / "archive", target / name / "archive", target)
+
+
+def summarize(output):
+    rows = json.loads((output / "measurements.json").read_text())
+    for row in rows:
+        target = output / f"{row['index']}-{row['version']}" / BENCHMARK_CASE
+        case = json.loads((target / "case.json").read_text())
+        clock = case["clock"]
+        row["simulation_s"] = clock["phase_ns"]["total"] / 1e9
+        row["step_s"] = clock["phase_ns"]["step"] / 1e9
+        row["simulation_rss_bytes"] = clock["peak_rss_bytes"]
+        row["realtime_factor"] = clock["duration_s"] / row["simulation_s"]
+    metrics = ("wall_s", "execute_s", "simulation_s", "step_s", "rss_bytes",
+               "simulation_rss_bytes", "realtime_factor")
+    medians, ranges = {}, {}
     for label in ("reference", "candidate"):
         selected = [row for row in rows if row["version"] == label and row["index"]]
-        medians[label] = {key: median(row[key] for row in selected)
-                          for key in ("wall_s", "execute_s", "rss_bytes")}
-        medians[label]["realtime_factor"] = 10 / medians[label]["execute_s"]
-    ratios = {key: medians["candidate"][key] / medians["reference"][key]
-              for key in ("wall_s", "execute_s", "rss_bytes")}
-    (output / "summary.json").write_text(json.dumps(dict(medians=medians, ratios=ratios,
-        time_target=ratios["execute_s"] <= .75, memory_target=ratios["rss_bytes"] <= .60), indent=2))
+        if len(selected) < 5:
+            raise ValueError(f"insufficient formal measurements for {label}")
+        medians[label] = {key: median(row[key] for row in selected) for key in metrics}
+        ranges[label] = {key: [min(row[key] for row in selected), max(row[key] for row in selected)]
+                         for key in metrics}
+    ratios = {key: medians["candidate"][key] / medians["reference"][key] for key in metrics}
+    (output / "summary.json").write_text(json.dumps(dict(medians=medians, ranges=ranges, ratios=ratios,
+        time_target=ratios["simulation_s"] <= .75, memory_target=ratios["rss_bytes"] <= .60,
+        end_to_end_nonregression=ratios["wall_s"] <= 1), indent=2))
 
 
 if __name__ == "__main__":
