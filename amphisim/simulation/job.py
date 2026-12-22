@@ -4,6 +4,7 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter_ns
 import platform
 
 import numpy as np
@@ -85,8 +86,9 @@ def _default_path(model) -> Path:
     return path
 
 
-def execute(options, *, resource_root: Path, cancelled, progress=None, render=None) -> tuple[int, dict]:
+def execute(options, *, resource_root: Path, cancelled, progress=None, render=None, timings=None) -> tuple[int, dict]:
     """Resolve, run and publish one CLI invocation. The callback only requests a stop."""
+    start = perf_counter_ns()
     directory = None
     summary = {"scenario": options.scenario, "case": None, "output_dir": None,
                "passed": False, "checks": {}, "crossings": {}}
@@ -101,7 +103,11 @@ def execute(options, *, resource_root: Path, cancelled, progress=None, render=No
         ) if value is not None}
         config = ScenarioResolver(resource_root).resolve(options.scenario, cli, overrides)
         summary.update(scenario=config.snapshot()["scenario_id"], case=config.snapshot()["case"])
+        prepared_start = perf_counter_ns()
         model = prepare(config, resource_root)
+        if timings is not None:
+            timings["resolve"] = prepared_start - start
+            timings["prepare"] = perf_counter_ns() - prepared_start
         checkpoint = None if getattr(options, "resume", None) is None else load_checkpoint(options.resume)
         if checkpoint is not None:
             restore(model, checkpoint)
@@ -111,10 +117,10 @@ def execute(options, *, resource_root: Path, cancelled, progress=None, render=No
 
     summary["output_dir"] = str(directory)
     with TemporaryDirectory(dir=directory) as tmp:
-        return _run_and_publish(model, checkpoint, directory, Path(tmp), summary, cancelled, progress, render)
+        return _run_and_publish(model, checkpoint, directory, Path(tmp), summary, cancelled, progress, render, timings)
 
 
-def _run_and_publish(model, checkpoint, directory, scratch, summary, cancelled, progress=None, render=None):
+def _run_and_publish(model, checkpoint, directory, scratch, summary, cancelled, progress=None, render=None, timings=None):
     grid = model.wet_step.water.grid if model.wet_step is not None and model.wet_step.water is not None else None
     level = model.manifest()["scenario"]["recording"]["level"]
     writer = None
@@ -151,9 +157,15 @@ def _run_and_publish(model, checkpoint, directory, scratch, summary, cancelled, 
             if writer is not None:
                 save_frame(result.initial_checkpoint)
                 meta["wake_grid"] = writer.describe(len(history["t"]))
+                compression_start = perf_counter_ns()
                 wake_archive = writer.finish(history)
+                if timings is not None:
+                    timings["wake_finish_and_compress"] = perf_counter_ns() - compression_start
+            publication_start = perf_counter_ns()
             write_archive(directory, meta, history, report, cancelled=cancelled,
                           render=render if plots else None, diagnostics=diagnostics, wake_archive=wake_archive)
+            if timings is not None:
+                timings["publish_archive"] = perf_counter_ns() - publication_start
         else:
             write_incomplete(directory, meta, report, diagnostics=diagnostics,
                              history=history if meta["status"] == "cancelled" and level != "summary" else None)
