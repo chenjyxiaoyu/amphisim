@@ -7,7 +7,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from amphisim.core.frames import quaternion_from_zyx, rotation_WB
-from amphisim.core.types import BodyState, constant_array
+from amphisim.core.types import BodyState
 from amphisim.motor import BusSolution, advance_shaft, feedforward_duties_on_loaded_bus
 from amphisim.simulation.state import RunState
 from amphisim.vehicle.assembly import assemble, rotor_terms
@@ -83,10 +83,9 @@ def trim_air(model) -> tuple[RunState, TrimReport]:
                         f"body moment={moment_residual} N·m, shaft torque={shaft_residual} N·m")
 
     position = [*config["initial_position_xy_m"], config["reference"]["initial_z_m"]]
-    body = BodyState(constant_array(position), constant_array([0, 0, 0]),
-                     constant_array(attitude), constant_array([0, 0, 0]))
-    state = RunState(body, constant_array(speed), constant_array(command.duty),
-                     np.frombuffer(bytes(len(layout.rotor_ids)), dtype=np.bool_))
+    body = BodyState(position, [0, 0, 0], attitude, [0, 0, 0])
+    state = RunState(body, speed, command.duty, np.zeros(len(layout.rotor_ids), dtype=np.bool_),
+                     previous_bus_V=command.bus.bus_V)
     report = TrimReport(loads.T_N, rpm, loads.Q_Nm, command.bus, force_residual,
                         moment_residual, shaft_residual, command.iterations)
     return state, report

@@ -74,3 +74,22 @@ def validate_extra_inertia(value: ArrayLike, channel: str) -> NDArray[np.float64
     if np.linalg.eigvalsh(matrix)[0] < -tolerance:
         raise ValueError(f"{channel} must be positive semidefinite")
     return matrix
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Reference:
+    """World-frame target associated with one simulation sample."""
+
+    t_s: float
+    position_W: ArrayLike
+    velocity_W: ArrayLike
+    yaw_rad: float
+
+    def __post_init__(self) -> None:
+        if not np.isfinite([self.t_s, self.yaw_rad]).all():
+            raise ValueError("reference time and yaw must be finite")
+        for field in ("position_W", "velocity_W"):
+            vector = constant_array(getattr(self, field))
+            if vector.shape != (3,) or not np.isfinite(vector).all():
+                raise ValueError(f"reference {field} must be a finite three-vector")
+            object.__setattr__(self, field, vector)

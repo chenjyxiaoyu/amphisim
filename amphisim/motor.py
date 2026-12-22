@@ -330,11 +330,12 @@ def advance(
     duty: ArrayLike, shaft_speed_radps: ArrayLike, load_Nm: ArrayLike, dt_s: float,
     motors: SharedBus, layout: ShaftLayout, *, film_inertia_kg_m2: ArrayLike | None = None,
     previous_bus_V: float | None = None, step: int = 0, time_s: float = 0.0,
+    solve_bus: Callable[..., BusSolution] = solve_shared_bus,
 ) -> ElectricalStep:
     """Evaluate the bus at the current speed, then compute a shaft-state candidate."""
     if layout.rotor_ids != motors.rotor_ids:
         raise ValueError("shaft layout and shared bus must use the same rotor order")
-    bus = solve_shared_bus(duty, shaft_speed_radps, motors, previous_bus_V=previous_bus_V,
+    bus = solve_bus(duty, shaft_speed_radps, motors, previous_bus_V=previous_bus_V,
                            step=step, time_s=time_s)
     shaft = advance_shaft(shaft_speed_radps, bus.drive_Nm, load_Nm, motors.shaft_inertia_kg_m2,
                           dt_s, layout, film_inertia_kg_m2=film_inertia_kg_m2, step=step, time_s=time_s)

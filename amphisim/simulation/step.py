@@ -1,0 +1,125 @@
+"""One fixed-duty dry-air step from committed inputs to a validated sample."""
+
+from dataclasses import dataclass, field
+from math import tau
+
+import numpy as np
+from numpy.typing import NDArray
+
+from amphisim.control.observations import Observation
+from amphisim.core.types import BodyLoads, BodySolution, BodyState, Reference, constant_array
+from amphisim.motor import ElectricalStep, advance as advance_motor
+from amphisim.propeller import PropellerLoad
+from amphisim.simulation.state import RunState
+from amphisim.vehicle.assembly import assemble, rotor_terms
+from amphisim.vehicle.geometry import Kinematics, kinematics
+
+
+@dataclass(slots=True, eq=False)
+class Workspace:
+    """Run-local scratch space. Use one instance per concurrent caller."""
+
+    _shaft_rpm: NDArray[np.float64] = field(init=False, default_factory=lambda: np.empty(4))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class StepView:
+    """Current-time sample, with independent numerical outputs for handoff to a recorder."""
+
+    t_s: float
+    current: RunState
+    reference: Reference | None
+    kinematics: Kinematics
+    propeller: PropellerLoad
+    observation: Observation
+    duty: NDArray[np.float64]
+    electrical: ElectricalStep
+    loads: BodyLoads
+    body_solution: BodySolution
+
+
+class StepError(RuntimeError):
+    def __init__(self, step_index: int, time_s: float, channel: str, residual: float):
+        self.step = step_index
+        self.time_s = time_s
+        self.channel = channel
+        self.residual = residual
+        super().__init__(f"{channel} failed step validation at step={step_index} t={time_s:g}s residual={residual:g}")
+
+
+def _validate_body(body: BodyState, index: int, time_s: float, channel: str) -> None:
+    for value, shape in (
+        (body.position_W, (3,)), (body.velocity_W, (3,)),
+        (body.quaternion_wxyz, (4,)), (body.angular_velocity_B, (3,)),
+    ):
+        array = np.asarray(value)
+        if array.shape != shape or not np.isfinite(array).all():
+            raise StepError(index, time_s, channel, float("inf"))
+    norm_error = abs(np.linalg.norm(body.quaternion_wxyz) - 1)
+    if not norm_error <= 1e-10:
+        raise StepError(index, time_s, channel, float(norm_error))
+
+
+def step(
+    model, state: RunState, reference: Reference | None, workspace: Workspace, *,
+    advance: bool,
+) -> tuple[StepView, RunState]:
+    """Evaluate t[k] and return a candidate for k+1, or the same state for a sample-only call."""
+    bindings = model.fixed_step
+    if bindings is None:
+        raise ValueError("single stepping requires a model prepared with fixed_duty=True")
+    index = state.step
+    if index > model.clock.intervals or (advance and index == model.clock.intervals):
+        raise ValueError("cannot advance beyond the configured final sample")
+    time_s = model.clock.time_s(index)
+    if reference is not None and not np.isclose(reference.t_s, time_s, atol=1e-12, rtol=0):
+        raise ValueError("reference time must match the current sample")
+    dt_s = model.clock.dt_s
+
+    _validate_body(state.body, index, time_s, "body_state")
+    points = kinematics(model.geometry, state.body)
+    speed = state.shaft_speed_radps
+    if speed.shape != (4,):
+        raise ValueError("shaft speed must have four channels")
+    invalid = np.flatnonzero(~np.isfinite(speed) | (speed < 0))
+    if invalid.size:
+        raise StepError(index, time_s, model.geometry.rotor_ids[invalid[0]], float("inf"))
+    np.multiply(speed, 60 / tau, out=workspace._shaft_rpm)
+    propeller = bindings.lookup_air(workspace._shaft_rpm)
+    damping = bindings.damping_load(state.body.angular_velocity_B)
+    pulse = model.pulse_load(time_s)
+
+    observation = bindings.observe(state.body, speed)
+    command = bindings.command(state.duty)
+    duty = state.duty if command is state.duty else constant_array(command)
+    electrical = advance_motor(
+        duty, speed, propeller.Q_Nm, dt_s, model.powertrain, model.shaft_layout,
+        previous_bus_V=state.previous_bus_V, step=index, time_s=time_s,
+        solve_bus=bindings.solve_bus,
+    )
+    rotor = rotor_terms(model.geometry.rotor_ids, points.R_WB, model.geometry.hub_arm_B,
+                        model.shaft_layout.axis_B, propeller.T_N, electrical.shaft.reaction_torque_B_Nm,
+                        version="static_air")
+    loads = assemble(rotor, damping, pulse)
+    body = model.body_solver(model.dry_body, state.body, loads, dt_s, step=index, advance=advance)
+
+    bus = electrical.bus
+    if (not bus.converged or not abs(bus.residual_V) < 1e-8
+        or not np.isfinite([bus.bus_V, bus.pack_A]).all()
+        or not np.isfinite(bus.I_A).all()):
+        raise StepError(index, time_s, "shared_bus", bus.residual_V)
+    next_body = body.next_body
+    if (not 0 <= body.residual <= 1e-10
+        or not np.isfinite([body.acceleration_W, body.angular_acceleration_B]).all()
+        or (next_body is not None) != advance):
+        raise StepError(index, time_s, "rigid_body", body.residual)
+
+    if next_body is not None:
+        _validate_body(next_body, index, time_s, "body_candidate")
+
+    view = StepView(time_s, state, reference, points, propeller, observation, duty, electrical, loads, body)
+    if next_body is None:
+        return view, state
+    candidate = RunState(next_body, electrical.shaft.omega_next_radps, duty,
+                         state.wet_reference_valid, step=index + 1, previous_bus_V=electrical.bus.bus_V)
+    return view, candidate

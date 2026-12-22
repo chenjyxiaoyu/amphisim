@@ -12,11 +12,14 @@ import numpy as np
 from amphisim.backends.numpy_backend import solve
 from amphisim.calibration.build_tables import REFERENCE_TABLE_ID, load_reference_map
 from amphisim.configuration import ResolvedConfig
+from amphisim.control.command import hold_duty
+from amphisim.control.observations import Observation, sample_ideal
 from amphisim.core.clock import FixedClock
-from amphisim.core.types import constant_array
-from amphisim.motor import BatteryParams, MotorParams, SharedBus, solve_shared_bus
-from amphisim.propeller import PropellerMap
+from amphisim.core.types import BodyState, LoadTerms, constant_array
+from amphisim.motor import BatteryParams, BusSolution, MotorParams, SharedBus, solve_shared_bus
+from amphisim.propeller import PropellerLoad, PropellerMap
 from amphisim.simulation.initialize import trim_air
+from amphisim.vehicle.assembly import angular_damping_term, pulse_term
 from amphisim.vehicle.definition import DryBody, Geometry, ShaftLayout
 
 type Capability = tuple[str, str | bool]
@@ -28,6 +31,8 @@ _IMPLEMENTATIONS: Mapping[Capability, Implementation] = MappingProxyType({
     ("powertrain", "shared_bus"): solve_shared_bus,
     ("static_map", "tabulated"): PropellerMap.lookup,
     ("trim", "air_symmetric"): trim_air,
+    ("control_mode", "fixed_duty"): hold_duty,
+    ("observation_mode", "ideal"): sample_ideal,
     ("motion_mode", "free"): partial(solve, mode="free"),
     ("motion_mode", "locked"): partial(solve, mode="locked"),
 })
@@ -41,7 +46,7 @@ class MissingCapabilities(ValueError):
         super().__init__(f"scenario {scenario_id!r} has unimplemented capabilities: {details}")
 
 
-def _requested(snapshot: dict) -> tuple[Capability, ...]:
+def _requested(snapshot: dict, *, fixed_duty: bool = False) -> tuple[Capability, ...]:
     scenario = snapshot["scenario"]
     models = snapshot["effective_models"]
     trim = models["trim"]
@@ -87,12 +92,20 @@ def _requested(snapshot: dict) -> tuple[Capability, ...]:
             for key in ("ventilation", "cavitation"):
                 if transition[key] != "off":
                     result.append((f"transition.{key}", transition[key]))
+    if fixed_duty:
+        if (trim != "air_symmetric" or models["static_map"] != "tabulated"
+            or any(key in {"water_surface.mode", "blade_film_inertia", "blade_film_torque"} for key, _ in result)):
+            raise ValueError("fixed-duty stepping requires the dry-air symmetric trim and tabulated map")
+        skipped = {"reference_mode", "control_mode", "observation_mode", "allocation",
+                   "recording.level", "recording.plots", "horizontal_position_hold"}
+        result = [(key, value) for key, value in result if key not in skipped]
+        result.extend((("control_mode", "fixed_duty"), ("observation_mode", "ideal")))
     return tuple(result)
 
 
-def required_capabilities(config: ResolvedConfig) -> tuple[Capability, ...]:
+def required_capabilities(config: ResolvedConfig, *, fixed_duty: bool = False) -> tuple[Capability, ...]:
     """List the branches that must have concrete implementations."""
-    return _requested(config.snapshot())
+    return _requested(config.snapshot(), fixed_duty=fixed_duty)
 
 
 def _freeze(value):
@@ -102,6 +115,15 @@ def _freeze(value):
         return tuple(map(_freeze, value))
     return value
 
+
+
+@dataclass(frozen=True, slots=True)
+class FixedDutyBindings:
+    lookup_air: Callable[[np.ndarray], PropellerLoad]
+    observe: Callable[[BodyState, np.ndarray], Observation]
+    command: Callable[[np.ndarray], np.ndarray]
+    solve_bus: Callable[..., BusSolution]
+    damping_load: Callable[[np.ndarray], LoadTerms]
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -118,6 +140,9 @@ class PreparedModel:
     propeller_map: PropellerMap | None
     powertrain: SharedBus
     shaft_layout: ShaftLayout
+    fixed_step: FixedDutyBindings | None
+    body_solver: Implementation
+    pulse_load: Callable[[float], LoadTerms]
 
     def manifest(self) -> dict:
         result = self._config.snapshot()
@@ -134,6 +159,7 @@ def prepare(
     config: ResolvedConfig, resources: str | Path, *,
     implementations: Mapping[Capability, Implementation] | None = None,
     experiment_name: str | None = None,
+    fixed_duty: bool = False,
 ) -> PreparedModel:
     """Bind stateless implementations to constants. Each run owns its mutable state."""
     if resources == "" or Path(resources).resolve() != config.resource_root:
@@ -147,11 +173,12 @@ def prepare(
     registry = dict(_IMPLEMENTATIONS)
     if implementations is not None:
         registry.update(implementations)
-    required = _requested(snapshot)
+    required = _requested(snapshot, fixed_duty=fixed_duty)
     missing = tuple(key for key in required if not callable(registry.get(key)))
     if missing:
         raise MissingCapabilities(scenario_id, missing)
-    timing = snapshot["scenario"]["timing"]
+    scenario = snapshot["scenario"]
+    timing = scenario["timing"]
     clock = FixedClock.from_periods(
         timing["dt_s"], timing["duration_s"], snapshot["effective_models"]["wake_period_s"],
     )
@@ -197,6 +224,26 @@ def prepare(
         )
     except ValueError as error:
         raise ValueError(f"scenario {scenario_id!r}: invalid rotor axes or spins: {error}") from error
+    motion = ("motion_mode", scenario["motion_mode"])
+    body_solver = registry[motion]
+    if body_solver is _IMPLEMENTATIONS[motion]:
+        body_solver = partial(registry[("rigid_body", "numpy")], mode=scenario["motion_mode"])
+    fixed_step = None
+    if fixed_duty:
+        lookup = registry[static_capability]
+        if lookup is PropellerMap.lookup:
+            lookup_air = partial(lookup, propeller_map, mode="air")
+        else:
+            def lookup_air(rpm):
+                # An injected lookup may retain its query. Transfer independent storage.
+                return lookup(propeller_map, rpm.copy(), "air")
+        fixed_step = FixedDutyBindings(
+            lookup_air,
+            registry[("observation_mode", "ideal")],
+            registry[("control_mode", "fixed_duty")],
+            registry[("powertrain", "shared_bus")],
+            partial(angular_damping_term, dry_body.inertia_B, wet_fraction=0.0, sectional=False),
+        )
     return PreparedModel(
         config, experiment_name, _freeze(snapshot),
         MappingProxyType({key: registry[key] for key in required}), clock,
@@ -207,4 +254,8 @@ def prepare(
         propeller_map,
         powertrain,
         shaft_layout,
+        fixed_step,
+        body_solver,
+        partial(pulse_term, start_s=scenario["pulse_start_s"], duration_s=scenario["pulse_duration_s"],
+                moment_xy_B=(scenario["pulse_roll_Nm"], scenario["pulse_pitch_Nm"])),
     )
