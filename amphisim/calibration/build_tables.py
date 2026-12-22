@@ -64,3 +64,25 @@ def load_exit_curve(project_root: Path):
         return ExitCurve(values["fr"], values["x"], values["wT"], values["wQ"])
     except (OSError, KeyError, TypeError, ValueError) as error:
         raise ValueError(f"invalid exit curve {name}: {error}") from error
+
+
+def load_near_water(project_root: Path, mode: str, air_density: float = 1.225):
+    """Read Bai coefficients only for an enabled, supported profile."""
+    from amphisim.propeller.near_water import NearWaterTable
+
+    if mode == "off":
+        return None
+    if mode not in {"bai025", "bai056"}:
+        raise ValueError("unknown near-water profile")
+    root = project_root.resolve()
+    name = "configs/calibrations/near_water_bai_v1.json"
+    path = (root / name).resolve()
+    if not path.is_relative_to(root / "configs"):
+        raise ValueError(f"table resource escapes configs: {name}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        row = data["profiles"][mode]
+        return NearWaterTable.from_coefficients(data["height_over_radius"], row["rpm"], row["radius_m"],
+                                               row["thrust_coefficient"], row["torque_coefficient"], air_density)
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"invalid near-water table {name}: {error}") from error
