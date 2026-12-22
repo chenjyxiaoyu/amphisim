@@ -26,7 +26,7 @@ from amphisim.propeller import PropellerLoad, PropellerMap
 from amphisim.simulation.initialize import trim_air
 from amphisim.simulation.reference import HoverReference, SmoothReference
 from amphisim.simulation.static_heave import trim_still
-from amphisim.simulation.still_water import StillWaterBindings, buoyancy, sample
+from amphisim.simulation.still_water import StillWaterBindings, buoyancy, sample, wave_evaluation
 from amphisim.environment.water_surface import LinearWaves, StillWater
 from amphisim.environment.spectrum import Components, generate
 from amphisim.environment.wake_grid import WakeGrid, depression
@@ -243,13 +243,18 @@ class PreparedModel:
             water = self.wet_step.water
             result["model_version"] = "still_water_v1" if water is None else "wave_crossing_v1"
             if water is not None:
-                result["background_wave"] = water.spectrum_source
+                result["background_wave"] = water.spectrum_snapshot()
                 result["wake_clock"] = {"stride": self.clock.wake_stride, "period_s": self.clock.wake_stride * self.clock.dt_s,
-                                        "selection": ("explicit_period" if "wake_period_s" in result["scenario"]["model_versions"]
+                                        "selection": ("inactive" if water.grid is None else
+                                                      "explicit_period" if "wake_period_s" in result["scenario"]["model_versions"]
                                                       else "per_step_pickup_convergence_reference"),
                                         "active": water.grid is not None,
                                         "sampling": "causal_world_linear_extrapolation_v1",
                                         "rate": "bilinear_committed_rate_plus_path_slope", "particle_flow": "background"}
+                result["clearance_rate"] = {
+                    "rotors": "background_analytic" if water.background_rate else "local_continuous",
+                    "retained_water": "local_sample_difference" if water.background_rate else "local_continuous",
+                }
             result["observations"] = {
                 "body_and_shaft": "ideal_committed_state",
                 "medium": "filtered_detection_surface_hub_clearance",
@@ -430,16 +435,17 @@ def prepare(
             env["atmospheric_pressure_Pa"], env["vapor_pressure_Pa"], transition["critical_cavitation"],
             transition["ventilation"], transition["cavitation"] != "off",
         )
+        water = _water_models(snapshot, config.resource_root, displacement, geometry, propeller_map)
         still = StillWaterBindings(
             CentralHull(hull["displacement_m3"], hull["central_height_m"] / 2,
                         hull["water_drag_area_m2"] * scenario["hydro_drag_scale"],
-                        hull["air_drag_area_m2"] * scenario["hydro_drag_scale"],
+                        hull["air_drag_area_m2"],
                         hull["added_mass_coefficient"] * scenario["added_mass_scale"],
                         hull["film_coefficient"], env["water_density_kg_m3"], env["air_density_kg_m3"]),
             load_exit_curve(config.resource_root),
             DiskGrid.build(shaft_layout.axis_B, propeller_map.params.D / 2, propeller_map.params.hubR),
             transition["depth_law"], ventilation, scenario["hull_film_model"] == "empirical",
-            _water_models(snapshot, config.resource_root, displacement, geometry, propeller_map),
+            water, sample if water is None else wave_evaluation,
         )
         if still.water is not None and heave:
             raise ValueError("representative heave requires the symmetric static-water model")
@@ -450,7 +456,7 @@ def prepare(
                       "exit_curve": [curve.fr_train, curve.x.tolist(), curve.thrust_weight.tolist(),
                                      curve.torque_weight.tolist()]}
             if still.water is not None:
-                inputs.update(runtime="wave_crossing_v1", background=still.water.spectrum_source, wake_stride=clock.wake_stride)
+                inputs.update(runtime="wave_crossing_v1", background=still.water.spectrum_snapshot(), wake_stride=clock.wake_stride)
                 if still.water.near is not None:
                     near = still.water.near
                     inputs["near_water"] = [near.height_ratio.tolist(), near.disk_loading.tolist(), near.gains.tolist()]
@@ -488,7 +494,7 @@ def _water_models(snapshot, root, displacement, geometry, prop):
                      scenario["blade_film_thickness_m"], scenario["blade_film_drain_time_s"],
                      scenario["blade_film_torque_gain"], prop.params.BAR)
     near_id = scenario["near_water_model"]
-    if (mode == "still" and wake == "off" and not (coupled or distributed or use_sectional or use_retained
+    if (mode == "still" and not settings.get("height_m", 0.) and wake == "off" and not (coupled or distributed or use_sectional or use_retained
          or film.inertia or film.torque) and near_id == "off" and models["water_rate"] == "continuous"):
         return None
     gravity, density = env["gravity_mps2"], env["water_density_kg_m3"]
@@ -498,8 +504,9 @@ def _water_models(snapshot, root, displacement, geometry, prop):
     else:
         fixed = settings.get("components")
         if fixed is not None:
-            components = Components.from_fixed({**fixed, "depth_m": settings.get("depth_m")})
-            provenance["source"] = "explicit"
+            components = Components.from_fixed({"depth_m": settings.get("depth_m"), **fixed})
+            provenance.update(source="explicit", algorithm=fixed.get("algorithm"), seed=fixed.get("seed"),
+                              input_layout=fixed.get("wavevector_layout", "nx2"))
         elif mode == "spectrum" and all(settings.get(key) == value for key, value in {
             "period_s": .8, "significant_height_m": .1, "depth_m": 1., "seed": 15,
             "direction_rad": np.deg2rad(35),
@@ -533,5 +540,5 @@ def _water_models(snapshot, root, displacement, geometry, prop):
     if coupled and wake != "off" and prop.params.B not in blades:
         raise ValueError("vortex coupling requires a calibration for the configured blade count")
     return WaterModels(surface, wake, grid, coupled, scenario["rotor_memory_scale"], blades.get(prop.params.B, 0.),
-                       distributed, sectional, retained, film, near, provenance, models["water_rate"] == "background",
+                       distributed, sectional, retained, film, near, json.dumps(provenance, allow_nan=False), models["water_rate"] == "background",
                        scenario.get("rotor_vortex", True))

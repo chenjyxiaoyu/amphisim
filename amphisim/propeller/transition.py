@@ -127,7 +127,7 @@ def evaluate(
     strategy: str = "edge", previous_weight=None, memory_scale: float = 0.0, coupled: bool = False,
     background_clearance_m=None, vortex_reference_m=0.0,
     ventilation: VentilationParams | None = None,
-    disk_wet_fraction=None,
+    disk_wet_fraction=None, air_load=None,
 ) -> TransitionLoads:
     """Evaluate hub loads at actual rpm; return memory separately for the next step."""
     rpm, h, ref, state = np.broadcast_arrays(np.asarray(rpm, dtype=float), np.asarray(clearance_m, dtype=float),
@@ -173,7 +173,8 @@ def evaluate(
         used = np.minimum(previous, ceiling[..., None])
         tau = memory_scale * np.sqrt(radius / gravity_mps2) * (0.25 + 0.5 * (target > used))
         next_weight = used + (target - used) * (-np.expm1(-dt_s / tau))
-    air, water = propeller.lookup(rpm, "air"), propeller.lookup(rpm, "water")
+    air = propeller.lookup(rpm, "air") if air_load is None else air_load
+    water = propeller.lookup(rpm, "water")
     return TransitionLoads(air.T_N + used[..., 0] * (water.T_N - air.T_N),
                            air.Q_Nm + used[..., 1] * (water.Q_Nm - air.Q_Nm),
                            target, used, next_weight, fr, outside, air.rpm_clipped,

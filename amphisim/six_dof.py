@@ -4,6 +4,7 @@ import argparse
 from dataclasses import asdict
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import platform
 import signal
 from threading import Event
@@ -18,6 +19,7 @@ from amphisim.results.six_dof import (
 from amphisim.simulation.build import prepare
 from amphisim.simulation.checkpoint import Checkpoint, restore
 from amphisim.simulation.state import MediumState, RunState
+from amphisim.results.wake import WakeRecorder
 from amphisim.environment.wake_grid import WakeFrame
 from amphisim.core.types import BodyState
 from amphisim.propeller.transition import DirectionState
@@ -141,7 +143,23 @@ def execute(options, *, resource_root: Path, cancelled) -> tuple[int, dict]:
         return 2, {**summary, "status": "parameter_error", "error": str(error)}
 
     summary["output_dir"] = str(directory)
-    result = simulate(model, cancelled=cancelled, resume=checkpoint)
+    with TemporaryDirectory(dir=directory) as tmp:
+        return _run_and_publish(model, checkpoint, directory, Path(tmp), summary, cancelled)
+
+
+def _run_and_publish(model, checkpoint, directory, scratch, summary, cancelled):
+    grid = model.wet_step.water.grid if model.wet_step is not None and model.wet_step.water is not None else None
+    writer = None
+
+    def save_frame(mark):
+        frame = mark.state.medium.frame
+        writer.write(frame.step, frame.center_m, frame.eta_m, frame.rate_mps)
+
+    if grid is not None:
+        writer = WakeRecorder(scratch, first_step=0 if checkpoint is None else checkpoint.state.step,
+                              last_step=model.clock.intervals, stride=model.clock.wake_stride,
+                              shape=grid.damping.shape, dt_s=model.clock.dt_s, dx_m=grid.dx)
+    result = simulate(model, cancelled=cancelled, resume=checkpoint, on_checkpoint=None if writer is None else save_frame)
     meta = _metadata(model, result)
     report = None
     diagnostics = {}
@@ -160,8 +178,13 @@ def execute(options, *, resource_root: Path, cancelled) -> tuple[int, dict]:
             report = assess(history, meta)
         if meta["status"] == "complete":
             plots = meta["resolved_config"]["scenario"]["recording"]["plots"]
+            wake_archive = None
+            if writer is not None:
+                save_frame(result.initial_checkpoint)
+                meta["wake_grid"] = {"file": "wake_grid.npz", "frames": writer.count, "dx_m": grid.dx}
+                wake_archive = writer.finish(history)
             write_archive(directory, meta, history, report, cancelled=cancelled,
-                          render=render_hover if plots else None, diagnostics=diagnostics)
+                          render=render_hover if plots else None, diagnostics=diagnostics, wake_archive=wake_archive)
         else:
             write_incomplete(directory, meta, report, diagnostics=diagnostics)
     except Exception as error:

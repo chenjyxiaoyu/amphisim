@@ -52,6 +52,9 @@ class WaveTests(unittest.TestCase):
         replay = Components(fixture.omega_radps[order], fixture.amplitude_m[order],
                             fixture.phase_rad[order], fixture.wavevector_radpm[order], 1.)
         p = np.array([[.12, -.04, -1.], [0., 0., -.35]])
+        transposed = Components.from_fixed({**values, "wavevector_radpm": fixture.wavevector_radpm.T,
+                                            "wavevector_layout": "2xn"})
+        np.testing.assert_array_equal(transposed.wavevector_radpm, fixture.wavevector_radpm)
         a, b = LinearWaves(fixture).sample(p, .21), LinearWaves(replay).sample(p, .21)
         self.assertEqual(a.velocity_W[0, 2], 0)
         np.testing.assert_allclose(a.velocity_W, b.velocity_W, atol=1e-15)

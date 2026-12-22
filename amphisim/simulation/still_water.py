@@ -1,16 +1,20 @@
 """Compose the static-surface rotor and centered hull models for one sample."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
 
+from amphisim.environment.water_surface import StillWater
 from amphisim.hydrodynamics.buoyancy import distributed_terms, immerse
-from amphisim.hydrodynamics.hull_loads import CentralHull, evaluate_central
+from amphisim.core.types import LoadTerms
+from amphisim.hydrodynamics.hull_loads import CentralHull, CentralLoads, evaluate_central
 from amphisim.propeller.disk import DiskGrid, DiskWetting, still_water_wetting
 from amphisim.propeller.entry import Cavitation, VentilationParams
 from amphisim.propeller.exit import ExitCurve
 from amphisim.propeller.transition import DirectionSample, TransitionLoads, classify, evaluate
-from amphisim.simulation.water import WaterModels, WaterStep
+from amphisim.simulation.water import WaterModels, WaterStep, sample as sample_water
+from amphisim.simulation.state import MediumState
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,7 +25,8 @@ class StillWaterBindings:
     depth_law: str
     ventilation: VentilationParams | None
     empirical_film: bool
-    water: WaterModels | None = None
+    water: WaterModels | None
+    evaluate: Callable
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,16 +40,38 @@ class StillWaterDiagnostics:
     water: WaterStep | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class WetEvaluation:
+    propeller: TransitionLoads
+    disk: DiskWetting
+    directions: tuple[DirectionSample, ...]
+    buoyancy: LoadTerms
+    hull: CentralLoads
+    terms: tuple[LoadTerms, ...]
+    local_clearance: np.ndarray
+    detection_clearance: np.ndarray
+    next_medium: MediumState | None = None
+    water: WaterStep | None = None
+
+
+def wave_evaluation(model, state, points, rpm, time_s, advance):
+    water = sample_water(model, state, points, rpm, time_s, advance)
+    return WetEvaluation(water.propeller, water.disk, water.directions, water.buoyancy, water.hull,
+                         (water.buoyancy, *water.terms), water.local, water.detection, water.next_medium, water)
+
+
 def buoyancy(model, points):
     count = len(model.geometry.section_ids)
+    water = model.wet_step.water
+    datum = water.surface.height_m if water is not None and isinstance(water.surface, StillWater) else 0.
     wet = immerse(model.displacement, points.R_WB, points.centers_W,
-                  np.zeros(count), np.zeros((count, 2)))
+                  np.full(count, datum), np.zeros((count, 2)))
     terms = distributed_terms(wet, model.geometry.section_ids, points.R_WB,
                               model.wet_step.hull.water_density_kg_m3, model.dry_body.gravity_mps2)
     return wet, terms
 
 
-def sample(model, state, points, rpm, time_s):
+def sample(model, state, points, rpm, time_s, advance):
     binding = model.wet_step
     prop = model.propeller_map
     radius, band = prop.params.D / 2, prop.params.band_m
@@ -83,4 +110,4 @@ def sample(model, state, points, rpm, time_s):
                             inertia_B=model.dry_body.inertia_B, previous_fraction=state.hull_fraction,
                             empirical_film=binding.empirical_film,
                             damping_fraction=float(wet.volume_m3.sum() / binding.hull.displacement_m3))
-    return loads, disk, directions, static, hull
+    return WetEvaluation(loads, disk, directions, static, hull, (static, hull.terms), clearance, clearance)

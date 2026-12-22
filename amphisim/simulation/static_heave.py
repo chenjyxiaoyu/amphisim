@@ -6,6 +6,7 @@ import numpy as np
 
 from amphisim.core.frames import quaternion_from_zyx
 from amphisim.core.types import BodyState
+from amphisim.environment.water_surface import StillWater
 from amphisim.motor import feedforward_duties_on_loaded_bus
 from amphisim.propeller.entry import cavitation_diagnostic, density_target, ventilation_target, wet_fraction
 from amphisim.propeller.static_map import blended_inverse
@@ -31,7 +32,9 @@ def trim_still(model):
     target = (weight - static.force_W[:, 2].sum()) / 4
     if target < 0:
         raise TrimError(f"symmetric trim needs negative thrust ({target:g} N per rotor)")
-    h = points.hub_W[:, 2]
+    water = model.wet_step.water
+    datum = water.surface.height_m if water is not None and isinstance(water.surface, StillWater) else 0.
+    h = points.hub_W[:, 2] - datum
     fraction = wet_fraction(h, band)
     if config["crossing"] == "entry":
         ventilation = model.wet_step.ventilation
@@ -71,7 +74,7 @@ def trim_still(model):
     ref = float(prop.rpm_for_thrust(reference_thrust, "water", strict=True).rpm)
     state = RunState(body, speed, feed.duty, np.zeros(4, dtype=bool), previous_bus_V=feed.bus.bus_V,
                      directions=tuple(DirectionState(reference_rpm=ref) for _ in h),
-                     wet_detection=(points.hub_W[:, 2] < 0).astype(float),
+                     wet_detection=(points.hub_W[:, 2] < datum).astype(float),
                      medium=None if model.wet_step.water is None else model.wet_step.water.initialize(body.position_W[:2]))
     shaft_residual = feed.bus.drive_Nm - torque
     balanced = (not clipped and np.max(abs(force)) <= 1e-6 * weight

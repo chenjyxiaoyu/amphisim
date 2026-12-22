@@ -22,10 +22,11 @@ class MediumState:
     fractions: np.ndarray | None = None
     carried: np.ndarray | None = None
     film_wetness: np.ndarray | None = None
+    section_clearance: np.ndarray | None = None
 
     def __post_init__(self):
         for name in ("weights", "wake_depth", "wake_target", "vortex_depth", "vortex_target",
-                     "fractions", "carried", "film_wetness"):
+                     "fractions", "carried", "film_wetness", "section_clearance"):
             value = getattr(self, name)
             if value is not None:
                 object.__setattr__(self, name, constant_array(value))

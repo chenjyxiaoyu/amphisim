@@ -36,12 +36,12 @@ def wake_fixture(output):
     frames = {}
     arm, radius, gravity = .19, .0889, 9.80665
     film = RetainedWater(np.array([.1, .1]), .001, .25, 998., gravity)
-    for stride in (1, 5, 10):
-        grid = WakeGrid.build(radius, arm, gravity)
+    for label, stride, refinement in ((1, 1, 1), (5, 5, 1), (10, 10, 1), ("1ms_half_dx", 1, 2)):
+        grid = WakeGrid.build(radius, arm, gravity, refinement=refinement)
         frame = grid.initialize([0., 0.])
         shifts = np.array([[-.09, -.09], [.09, -.09], [-.09, .09], [.09, .09]])
         last_fraction, mass = None, None
-        rows = []
+        rows, corrections = [], []
         saved = {name: [] for name in ("step", "center_m", "eta_m", "rate_mps")}
         for k in range(601):
             t = k*DT
@@ -57,17 +57,23 @@ def wake_fixture(output):
             impulse = pickup * np.maximum(0, path_rate)
             rows.append(np.column_stack((eta, slope, path_rate, impulse)))
             last_fraction = f
-            if k % 50 == 0:
+            if k == frame.step and (refinement == 1 or k % 50 == 0):
                 for name in saved:
                     saved[name].append(getattr(frame, name))
             if k < 600:
                 head = (.018 + .004*np.sin(32*t)) * np.array([1., .8, 1.1, .9])
+                old_frame = frame
                 frame = grid.advance(frame, next_step=k+1, stride=stride, dt_s=DT, center=center,
                                      hubs=center + shifts, width=np.full(4, .093), head=head)
+                if frame.step != old_frame.step:
+                    correction = (grid.sample(frame, positions)[0]
+                                  - grid.sample(old_frame, positions, stride*DT)[0])
+                    corrections.append(np.r_[frame.step, correction])
         rows = np.asarray(rows)
-        frames.update({f"stride_{stride}_{name}": values for name, values in saved.items()})
-        frames[f"stride_{stride}_probes"] = rows
-        if stride == 1:
+        frames.update({f"stride_{label}_{name}": values for name, values in saved.items()})
+        frames[f"stride_{label}_probes"] = rows
+        frames[f"stride_{label}_corrections"] = corrections
+        if label == 1:
             reference = rows
         result = {"world_paths": ["fixed_xy", "moving_xy"], "columns": ["eta", "slope_x", "slope_y",
                   "clearance_rate", "pickup_impulse"], "max_abs_vs_1ms": abs(rows-reference).max(axis=0).tolist(),
@@ -75,10 +81,11 @@ def wake_fixture(output):
                   "peak_pickup_force_N": (rows[:, :, 4].max(axis=0)/DT).tolist(),
                   "peak_clearance_rate_mps": abs(rows[:, :, 3]).max(axis=0).tolist(),
                   "peak_surface_elevation_m": abs(rows[:, :, 0]).max(axis=0).tolist(),
+                  "max_frame_correction_m": abs(np.asarray(corrections)[:, 1:]).max(axis=0).tolist(),
                   "dx_m": grid.dx, "sampling": "causal_world_linear_extrapolation_v1"}
-        results[stride] = result
+        results[label] = result
     np.savez_compressed(output / "wake-frames.npz", **frames)
-    for stride in (5, 10):
+    for stride in (5, 10, "1ms_half_dx"):
         for signal in ("pickup_impulse_Ns", "peak_pickup_force_N"):
             baseline = np.asarray(results[1][signal])
             results[stride][signal + "_relative_difference"] = (
@@ -86,7 +93,7 @@ def wake_fixture(output):
     return results
 
 
-def _prescribed(root, overrides, *, scenario="coupled_exit", rpm=1900.):
+def _prescribed(root, overrides, *, scenario="coupled_exit", rpm=1900., replay_step=None):
     provenance = ScenarioResolver(root).resolve(scenario, overrides=overrides)
     model = prepare(provenance, root, fixed_duty=True)
     state, _ = initialize(model)
@@ -97,7 +104,15 @@ def _prescribed(root, overrides, *, scenario="coupled_exit", rpm=1900.):
         speed = np.full(4, rpm*tau/60)
         state = replace(state, body=BodyState([.00013*i, 0., z], [.13, 0., velocity_z],
                                               [1., 0., 0., 0.], [0., 0., 0.]), shaft_speed_radps=speed)
-        view, state = step(model, state, None, ws, advance=True)
+        committed = state
+        view, state = step(model, committed, None, ws, advance=True)
+        if i == replay_step:
+            replay, next_state = step(model, committed, None, Workspace(), advance=True)
+            for key in ("T_N", "Q_Nm", "used", "next_weight"):
+                np.testing.assert_array_equal(getattr(replay.propeller, key), getattr(view.propeller, key))
+            for key in ("eta_m", "rate_mps", "pending_head_m"):
+                np.testing.assert_array_equal(getattr(next_state.medium.frame, key), getattr(state.medium.frame, key))
+            np.testing.assert_array_equal(next_state.medium.vortex_depth, state.medium.vortex_depth)
         data = view.wet_diagnostics.water
         rows.append(dict(
             thrust=view.propeller.T_N, torque=view.propeller.Q_Nm,
@@ -107,6 +122,8 @@ def _prescribed(root, overrides, *, scenario="coupled_exit", rpm=1900.):
             vortex=view.current.medium.vortex_depth, next_vortex=state.medium.vortex_depth,
             head=data.head, wake_frame=-1 if state.medium.frame is None else state.medium.frame.step,
             carried_mass=data.next_medium.carried, pickup_mass=data.pickup,
+            drained_mass=np.maximum(0., (0. if committed.medium.carried is None else committed.medium.carried)
+                                    + data.pickup - data.next_medium.carried),
         ))
     return {name: np.array([row[name] for row in rows]) for name in rows[0]}, model.manifest()
 
@@ -144,12 +161,23 @@ def rotor_fixture(root, output):
     peaks = np.flatnonzero((change[1:-1] > change[:-2]) & (change[1:-1] >= change[2:])
                            & (change[1:-1] >= .1*change.max()))
     index = int(peaks[0] + 2) if len(peaks) else int(change.argmax() + 1)
-    trace = coupled["111"]
+    trace, _ = _prescribed(root, {"wake_model": "dynamic", "rotor_vortex": True, "rotor_memory_scale": 1.},
+                           rpm=450., replay_step=index)
+    for name, values in trace.items():
+        np.testing.assert_array_equal(values, coupled["111"][name])
+    retained, retained_plan = _prescribed(root, {}, scenario="hull_film_exit", rpm=450.)
+    arrays.update({f"retained_{name}": values for name, values in retained.items()})
+    retained_reference, _ = _prescribed(root, {}, scenario="distributed_wave_exit", rpm=450.)
+    arrays.update({f"retained_reference_{name}": values for name, values in retained_reference.items()})
     window = {channel: values[index-1:index+2].tolist() for channel, values in trace.items()}
     np.savez_compressed(output / "prescribed-loads.npz", **arrays)
     return {"blade_switches": plans, "coupled_switches": coupled_plans, "blade_interactions_per_rotor": interactions,
             "wake_x_vortex_thrust_N": abs(effect).max(axis=0).tolist(),
-            "first_coupled_spike_step": index, "coupled_spike_window": window}
+            "first_coupled_spike_step": index, "spike_replay_exact": True, "coupled_spike_window": window,
+            "retained_switches": retained_plan,
+            "retained_peak_mass_kg": retained["carried_mass"].max(axis=0).tolist(),
+            "retained_total_pickup_kg": retained["pickup_mass"].sum(axis=0).tolist(),
+            "retained_total_drain_kg": retained["drained_mass"].sum(axis=0).tolist()}
 
 
 def compare(base, root):

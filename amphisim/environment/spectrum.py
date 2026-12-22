@@ -42,8 +42,13 @@ class Components:
 
     @classmethod
     def from_fixed(cls, values):
-        return cls(values["omega_radps"], values["amplitude_m"], values["phase_rad"],
-                   values["wavevector_radpm"], values.get("depth_m"))
+        vectors = np.asarray(values["wavevector_radpm"])
+        layout = values.get("wavevector_layout", "nx2")
+        if layout == "2xn":
+            vectors = vectors.T
+        elif layout != "nx2":
+            raise ValueError("unknown fixed wavevector layout")
+        return cls(values["omega_radps"], values["amplitude_m"], values["phase_rad"], vectors, values.get("depth_m"))
 
 
 def generate(mode, *, period_s, gravity=9.80665, amplitude_m=0., phase_rad=0.,

@@ -1,6 +1,7 @@
 """Assemble wave-driven samples and their next committed medium state."""
 
 from dataclasses import dataclass, replace
+import json
 
 import numpy as np
 
@@ -31,9 +32,12 @@ class WaterModels:
     retained: RetainedWater | None
     blade: blade_film.BladeFilm
     near: near_water.NearWaterTable | None
-    spectrum_source: dict
+    spectrum_json: str
     background_rate: bool
     vortex: bool
+
+    def spectrum_snapshot(self):
+        return json.loads(self.spectrum_json)
 
     def initialize(self, center):
         zero = np.zeros(4)
@@ -105,10 +109,11 @@ def sample(model, state, points, rpm, time_s, advance):
     disk_h = local[4:end_disk].reshape(disk_points.shape[:-1])
     disk_h0 = (xyz[4:end_disk, 2] - background.eta_m[4:end_disk]).reshape(disk_h.shape)
     h = local[:4]
-    disk = sampled_wetting(disk_h, h, band)
     # Use the analytic full-disk plane bounds when the surface is flat.
     if isinstance(water.surface, StillWater) and wake is None and vortex is None:
         disk = still_water_wetting(binding.grid, rotation, h, disk_h, band)
+    else:
+        disk = sampled_wetting(disk_h, h, band)
     center_velocities = np.concatenate((points.hub_velocity_W, body.velocity_W[None, :], points.section_velocity_W))
     idx = np.r_[np.arange(4), np.arange(end_disk, len(xyz))]
     rate_surface = layers.background if water.background_rate else layers.local
@@ -125,11 +130,12 @@ def sample(model, state, points, rpm, time_s, advance):
     d_ref, target = (0., np.zeros(4)) if vortex is None else vortex_targets(
         ref, h0, detect[:4], radius=radius, band=band, gravity=gravity,
         coefficient=water.vortex_coefficient, up_cosine=up)
+    air = prop.lookup(rpm, "air")
     rotor = evaluate(prop, binding.curve, rpm, ref, [item.regime for item in directions], h, dt,
                      gravity_mps2=gravity, strategy=binding.depth_law, previous_weight=previous.weights,
                      memory_scale=water.memory_scale, coupled=water.coupled, background_clearance_m=h0,
-                     vortex_reference_m=d_ref, ventilation=binding.ventilation, disk_wet_fraction=disk.wet_fraction)
-    air = prop.lookup(rpm, "air")
+                     vortex_reference_m=d_ref, ventilation=binding.ventilation, disk_wet_fraction=disk.wet_fraction,
+                     air_load=air)
     near = near_water.evaluate(water.near, background_clearance_m=h0, radius_m=radius,
                                air_thrust_N=air.T_N, air_torque_Nm=air.Q_Nm,
                                thrust_water_weight=rotor.used[:, 0], torque_water_weight=rotor.used[:, 1],
@@ -160,15 +166,19 @@ def sample(model, state, points, rpm, time_s, advance):
     wet_flow = None
     if water.sectional is not None or water.distributed_pressure:
         wet_flow = water.surface.sample(wet.centroid_B @ rotation.T + body.position_W, time_s)
+    section_clearance = local[section]
+    hull_rates = clearance_rate[4:].copy()
+    if water.background_rate and previous.section_clearance is not None:
+        hull_rates[1:] = (section_clearance - previous.section_clearance) / dt
     hull, terms, added, carried, pickup = assemble_wet_hull(
         binding.hull, wet, ids, rotation=rotation, body=body, clearance=local[end_disk],
-        clearance_rate=clearance_rate[4:], center_flow=background.at(end_disk), wet_flow=wet_flow,
+        clearance_rate=hull_rates, center_flow=background.at(end_disk), wet_flow=wet_flow,
         previous_fraction=state.hull_fraction, previous_section_fraction=previous.fractions,
         previous_carried=previous.carried, sectional=water.sectional, distributed=water.distributed_pressure,
         retained=water.retained, empirical=binding.empirical_film, section_arms=model.displacement.centers_B,
         inertia=model.dry_body.inertia_B, dt_s=dt)
     candidate = MediumState(frame, rotor.next_weight, relax(previous.wake_depth, head, dt, tau_wake), head,
                             relax(previous.vortex_depth, target, dt, tau_vortex), target, wet.fraction, carried,
-                            film.next_wetness) if advance else previous
+                            film.next_wetness, section_clearance) if advance else previous
     return WaterStep(rotor, disk, directions, buoyancy, hull, terms, added, float(carried.sum()), candidate,
                      h0, detect[:4], h, clearance_rate[:4], head, film, pickup, correction, near)

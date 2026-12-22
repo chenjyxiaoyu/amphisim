@@ -55,7 +55,8 @@ class Sectional:
         return cls(constant_array(mass), constant_array(inertia), constant_array(areas), density,
                    mass_scale, drag_scale)
 
-    def evaluate(self, wet, ids, rotation, velocity, omega, flow, acceleration, fractions_prev, dt_s):
+    def evaluate(self, wet, ids, rotation, velocity, omega, flow, acceleration, fractions_prev, dt_s,
+                 *, growth_scale=None):
         arm = wet.centroid_B
         kinematic = np.concatenate((np.broadcast_to(rotation.T, (len(ids), 3, 3)),
                                     np.cross(arm[:, None, :], np.eye(3)).transpose(0, 2, 1) * -1), axis=2)
@@ -63,6 +64,8 @@ class Sectional:
         relative = (velocity - flow) @ rotation + np.cross(omega, arm)
         f = wet.fraction
         growth = np.zeros_like(f) if fractions_prev is None else np.maximum(0, f - fractions_prev) / dt_s
+        scale = self.mass_scale if growth_scale is None else growth_scale
+        growth *= scale
         mass = (self.mass_scale * f)[:, None, None] * self.mass_B
         rot = (self.mass_scale * f)[:, None, None] * self.inertia_B
 
@@ -78,9 +81,9 @@ class Sectional:
         transport = apply(transpose, apply(mass, np.cross(omega, relative)
                                            - np.cross(omega, np.cross(omega, arm)))
                           - np.cross(omega, momentum)
-                          - (self.mass_scale * growth)[:, None] * apply(self.mass_B, relative))
+                          - growth[:, None] * apply(self.mass_B, relative))
         transport[:, 3:] += (np.cross(momentum, relative) - np.cross(omega, apply(rot, omega))
-                             - (self.mass_scale * growth)[:, None] * apply(self.inertia_B, omega))
+                             - growth[:, None] * apply(self.inertia_B, omega))
         values = np.concatenate((drag, excitation, transport))
         terms = LoadTerms(tuple(f"{kind}.sectional.{name}" for kind in ("drag", "excitation", "transport")
                                 for name in ids), ids * 3, ("sectional_v1",) * (3 * len(ids)),

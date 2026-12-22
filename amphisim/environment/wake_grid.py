@@ -30,9 +30,9 @@ class WakeGrid:
     damping: np.ndarray
 
     @classmethod
-    def build(cls, radius, arm, gravity):
+    def build(cls, radius, arm, gravity, *, refinement=1):
         length = max(1., 2.5 * arm + 3 * radius)
-        dx = max(.02, radius / 4, length / 50)
+        dx = max(.02, radius / 4, length / 50) / refinement
         m = ceil(length / dx)
         axis = np.arange(-m, m + 1) * dx
         fraction = np.maximum(abs(axis)[:, None], abs(axis)[None, :]) / (m * dx)

@@ -52,6 +52,10 @@ def restore(model, checkpoint: Checkpoint) -> RunState:
                 value.shape != shape or not np.isfinite(value).all() or np.any((value < 0) | (value > maximum))
             ))):
                 raise ValueError("invalid checkpoint water or film memory")
+        local = medium.section_clearance
+        if (local is None and water.background_rate and state.step
+            or local is not None and (local.shape != (sections,) or not np.isfinite(local).all())):
+            raise ValueError("invalid checkpoint section clearance")
         frame, grid = medium.frame, water.grid
         if (frame is None) != (grid is None):
             raise ValueError("checkpoint wake frame does not match model")

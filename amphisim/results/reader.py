@@ -80,3 +80,31 @@ def open_archive(path: str | Path) -> Archive:
         return Archive(config, read_history(directory / "history.npz", config), assessment)
     except (OSError, KeyError, TypeError, ValueError) as error:
         raise ValueError(f"invalid archive {directory}: {error}") from error
+
+
+def open_wake_grid(path: str | Path) -> Mapping[str, np.ndarray]:
+    """Read the optional full dynamic wake stream and verify its sample mapping."""
+    archive = open_archive(path)
+    metadata = archive.config.get("wake_grid")
+    if metadata is None:
+        raise ValueError("archive has no recorded wake grid")
+    try:
+        with np.load(Path(path) / "wake_grid.npz", allow_pickle=False) as source:
+            fields = dict(source)
+        height, rate = fields["height_m"], fields["rate_mps"]
+        time, origin, mapping = fields["time_s"], fields["lower_xy_m"], fields["sample_frame"]
+        count = metadata["frames"]
+        dx = fields["dx_m"]
+        if (height.ndim != 3 or height.shape[0] != count or rate.shape != height.shape
+            or origin.shape != (count, 2) or time.shape != (count,) or np.any(np.diff(time) <= 0)
+            or dx.shape != () or dx != metadata["dx_m"] or dx <= 0
+            or mapping.dtype.kind not in "iu" or mapping.shape != archive.history["t"].shape
+            or np.any(mapping < 0) or np.any(mapping >= count)
+            or not all(np.isfinite(field).all() for field in fields.values())):
+            raise ValueError("invalid wake frame axes")
+        clock = archive.config["runtime"]["dt_s"]
+        if not np.array_equal(time[mapping], archive.history["wake_frame_step"] * clock):
+            raise ValueError("wake mapping disagrees with committed frame history")
+        return MappingProxyType({name: np.asarray(memoryview(value).toreadonly()) for name, value in fields.items()})
+    except (OSError, KeyError, ValueError) as error:
+        raise ValueError(f"invalid wake grid in {path}: {error}") from error

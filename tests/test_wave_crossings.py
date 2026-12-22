@@ -19,7 +19,8 @@ from amphisim.simulation.build import prepare
 from amphisim.simulation.initialize import initialize
 from amphisim.simulation.run import simulate
 from amphisim.simulation.step import Workspace, step
-from amphisim.six_dof import checkpoint_snapshot, load_checkpoint
+from amphisim.six_dof import checkpoint_snapshot, load_checkpoint, main
+from amphisim.results.reader import open_wake_grid
 from amphisim.vehicle.geometry import DisplacementGeometry
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,6 +85,28 @@ class WaveCrossingTests(unittest.TestCase):
                 for name, values in result.history.arrays.items():
                     np.testing.assert_array_equal(values[k:], restarted.history[name], err_msg=name)
 
+    def test_cli_publishes_dynamic_grid_and_mapping(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            overrides = root / "overrides.json"
+            overrides.write_text(json.dumps({
+                "timing": {"duration_s": .017}, "recording": {"plots": False},
+                "reference": {"initial_z_m": -.015, "reference_start_s": 0., "reference_duration_s": .01},
+                "model_versions": {"wake_period_s": .005},
+            }))
+            output = root / "archive"
+            with redirect_stdout(StringIO()):
+                self.assertEqual(main(["--scenario", "dynamic_wake_exit", "--config-overrides", str(overrides),
+                                       "--output-dir", str(output)]), 1)
+            frames = open_wake_grid(output)
+            np.testing.assert_array_equal(frames["sample_frame"], np.arange(18)//5)
+            np.testing.assert_array_equal(frames["time_s"], np.arange(4)*.005)
+            np.testing.assert_array_equal(frames["height_m"][0], 0.)
+            self.assertGreater(np.linalg.norm(frames["rate_mps"][-1]), 0.)
+
     def test_wet_center_pressure_and_sectional_inertia(self):
         wet = WetGeometry(np.array([1., .5]), np.array([.001, .0005]), np.zeros(2),
                           np.array([[.2, 0, 0], [0, .3, 0]]), np.ones(2, dtype=bool))
@@ -98,6 +121,20 @@ class WaveCrossingTests(unittest.TestCase):
         section = Sectional.build(geometry, 1000., .02, 1., 1., "ellipsoid")
         np.testing.assert_allclose(section.mass_B[0], .5*1000*volume*np.eye(3), atol=1e-13)
         np.testing.assert_array_equal(section.inertia_B, 0)
+        sphere = WetGeometry(np.array([.5]), np.array([volume/2]), np.zeros(1), np.zeros((1, 3)),
+                             np.ones(1, dtype=bool))
+        args = (sphere, geometry.section_ids, np.eye(3), np.array([0., 0., -.2]), np.zeros(3),
+                np.zeros((1, 3)), np.zeros((1, 3)), np.array([.4]), .01)
+        inertia_only, terms_inertia = section.evaluate(*args, growth_scale=0.)
+        growth_only, terms_growth = replace(section, mass_scale=0.).evaluate(*args, growth_scale=1.)
+        combined, terms_both = section.evaluate(*args)
+        np.testing.assert_array_equal(growth_only, 0.)
+        np.testing.assert_array_equal(inertia_only, combined)
+        i = terms_both.ids.index("transport.sectional.sphere")
+        expected = .5*1000*volume*(.5-.4)/.01*.2
+        self.assertAlmostEqual(terms_both.force_W[i, 2], expected)
+        self.assertAlmostEqual(terms_growth.force_W[i, 2], expected)
+        self.assertEqual(terms_inertia.force_W[i, 2], 0.)
         heights = np.linspace(-.19, -.03, 21)
         central = prescribe(build("distributed_wave_exit"), heights, 500)
         sectional = prescribe(build("sectional_exit"), heights, 500)
@@ -111,6 +148,33 @@ class WaveCrossingTests(unittest.TestCase):
             solution = after.body_solution
             np.testing.assert_allclose(solution.effective_inertia @ np.r_[solution.acceleration_W,
                                        solution.angular_acceleration_B], solution.equation_rhs, atol=1e-11)
+
+    def test_incident_switch_and_hull_film_share_the_same_wet_geometry(self):
+        heights = np.linspace(-.19, .03, 60)
+        base = prescribe(build("dynamic_wake_exit"), heights, 500)
+        distributed = prescribe(build("distributed_wave_exit"), heights, 500)
+        retained = prescribe(build("hull_film_exit"), heights, 500)
+
+        def terms(view):
+            return {name: (adopted, force, moment) for batch in view.loads.terms
+                    for name, adopted, force, moment in zip(batch.ids, batch.adopted, batch.force_W, batch.moment_B)}
+
+        for a, b, c in zip(base, distributed, retained, strict=True):
+            ta, tb, tc = terms(a), terms(b), terms(c)
+            np.testing.assert_array_equal(a.wet_diagnostics.water.local, b.wet_diagnostics.water.local)
+            self.assertTrue(ta["incident.central"][0])
+            self.assertFalse(tb["incident.central"][0])
+            np.testing.assert_array_equal(ta["excitation.central"][1], tb["excitation.central"][1])
+            incident = [row for name, row in tb.items() if name.startswith("incident.distributed.") and row[0]]
+            np.testing.assert_allclose(b.loads.force_W - a.loads.force_W,
+                                       sum((v[1] for v in incident), np.zeros(3)) - ta["incident.central"][1],
+                                       atol=3e-14)
+            self.assertTrue(tb["hull_film.empirical"][0])
+            self.assertFalse(tc["hull_film.empirical"][0])
+            wet_mass = c.wet_diagnostics.water.carried_mass
+            np.testing.assert_allclose(c.loads.extra_inertia - b.loads.extra_inertia,
+                                       np.diag([wet_mass]*3 + [0.]*3), atol=1e-14)
+        self.assertGreater(max(sample.wet_diagnostics.water.carried_mass for sample in retained), 0.)
 
     def test_retained_mass_balance_and_reimmersion(self):
         film = RetainedWater(np.array([.1]), .001, .25, 1000., 9.8)

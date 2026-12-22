@@ -64,7 +64,8 @@ SURFACE = {
     "seed?": int,
     "components?": {
         "amplitude_m": [NUMBER], "omega_radps": [NUMBER],
-        "wavevector_radpm": [[NUMBER, 2]], "phase_rad": [NUMBER],
+        "wavevector_radpm": [[NUMBER]], "phase_rad": [NUMBER],
+        "wavevector_layout?": "nx2 2xn", "depth_m?": NUMBER, "seed?": int, "algorithm?": str,
     },
 }
 ENVIRONMENT = {

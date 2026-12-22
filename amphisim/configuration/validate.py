@@ -59,9 +59,14 @@ def validate_environment(environment, fail):
     mode = surface["mode"]
     components = surface.get("components")
     if components is not None:
-        lengths = {len(values) for values in components.values()}
-        if len(lengths) != 1 or lengths == {0}:
-            fail("environment.water_surface.components", "component arrays must have the same nonzero length")
+        n = len(components["omega_radps"])
+        vectors = components["wavevector_radpm"]
+        rows, columns = (2, n) if components.get("wavevector_layout") == "2xn" else (n, 2)
+        if (not n or any(len(components[key]) != n for key in ("phase_rad", "amplitude_m"))
+            or len(vectors) != rows or any(len(values) != columns for values in vectors)):
+            fail("environment.water_surface.components", "component arrays must match the declared layout")
+        if "depth_m" in components and components["depth_m"] <= 0:
+            fail("environment.water_surface.components.depth_m", "must be positive")
     required = {
         "still": "", "travel": "amplitude_m period_s direction_deg",
         "finite": "height_m depth_m period_s direction_deg",
@@ -70,7 +75,7 @@ def validate_environment(environment, fail):
         "spectrum": "significant_height_m depth_m period_s direction_deg seed",
     }[mode]
     if components is not None and mode in {"random", "spectrum"}:
-        required = "depth_m" if mode == "spectrum" else ""
+        required = "depth_m" if mode == "spectrum" and "depth_m" not in components else ""
     for key in required.split():
         if key not in surface:
             fail(f"environment.water_surface.{key}", f"required for {mode}")

@@ -98,7 +98,7 @@ def write_incomplete(directory: Path, config: dict, assessment: dict, *,
 def write_archive(
     directory: Path, config: dict, history: Mapping[str, np.ndarray], assessment: dict, *,
     cancelled: Callable[[], bool], render: Callable | None = None,
-    diagnostics: Mapping[str, dict] | None = None,
+    diagnostics: Mapping[str, dict] | None = None, wake_archive: Path | None = None,
 ) -> None:
     """Stage and validate data, then link each file without replacing an existing path."""
     if config["status"] != "complete" or not (directory / MARKER).is_file():
@@ -111,6 +111,8 @@ def write_archive(
             _json(staging / name, data)
         np.savez(staging / "history.npz", **history, step_t=history["t"][:-1])
         read_history(staging / "history.npz", json.loads((staging / "config.json").read_text(encoding="utf-8")))
+        if wake_archive is not None:
+            os.link(wake_archive, staging / "wake_grid.npz")
         with (staging / "metrics.csv").open("x", encoding="utf-8", newline="") as stream:
             output = csv.writer(stream)
             output.writerow(("metric", "unit", "value", "channel"))

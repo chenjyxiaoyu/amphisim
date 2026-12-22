@@ -11,10 +11,9 @@ from amphisim.control.observations import Observation
 from amphisim.core.types import BodyLoads, BodySolution, BodyState, Reference, constant_array
 from amphisim.motor import ElectricalStep, advance as advance_motor
 from amphisim.propeller import PropellerLoad
-from amphisim.simulation.still_water import StillWaterDiagnostics, sample as sample_still
+from amphisim.simulation.still_water import StillWaterDiagnostics
 from amphisim.propeller.transition import TransitionLoads
 from amphisim.simulation.state import RunState
-from amphisim.simulation.water import sample as sample_water
 from amphisim.vehicle.assembly import assemble, rotor_terms
 from amphisim.vehicle.geometry import Kinematics, kinematics
 
@@ -104,28 +103,23 @@ def step(
     pid_options = {}
     version = "static_air"
     medium = state.medium
-    water = added_matrix = film_inertia = None
+    added_matrix = film_inertia = None
     carried_mass = 0.
     if wet:
-        if model.wet_step.water is None:
-            propeller, disk, samples, buoyancy, hull = sample_still(model, state, points, workspace._shaft_rpm, time_s)
-            terms = (buoyancy, hull.terms)
-            detection_clearance = clearance = points.hub_W[:, 2]
-        else:
-            water = sample_water(model, state, points, workspace._shaft_rpm, time_s, advance)
-            propeller, disk, samples = water.propeller, water.disk, water.directions
-            buoyancy, hull = water.buoyancy, water.hull
-            terms = (buoyancy, *water.terms)
+        wet_loads = model.wet_step.evaluate(model, state, points, workspace._shaft_rpm, time_s, advance)
+        propeller, buoyancy, hull = wet_loads.propeller, wet_loads.buoyancy, wet_loads.hull
+        terms, medium = wet_loads.terms, wet_loads.next_medium
+        water = wet_loads.water
+        if water is not None:
             added_matrix, carried_mass = water.added_matrix, water.carried_mass
-            detection_clearance, clearance = water.detection, water.local
             film_inertia = water.film.inertia_kg_m2
-            medium = water.next_medium
         extra_mass = hull.added_mass_kg
-        directions = tuple(item.candidate for item in samples)
+        directions = tuple(item.candidate for item in wet_loads.directions)
         valid = np.array([item.reference_valid for item in directions])
         hull_fraction = hull.displaced_fraction
-        wet_detection = wet_detection + ((detection_clearance < 0) - wet_detection) * model.wet_detection_alpha
-        diagnostics = StillWaterDiagnostics(clearance, disk, samples, wet_detection, extra_mass, hull_fraction, water)
+        wet_detection = wet_detection + ((wet_loads.detection_clearance < 0) - wet_detection) * model.wet_detection_alpha
+        diagnostics = StillWaterDiagnostics(wet_loads.local_clearance, wet_loads.disk, wet_loads.directions,
+                                            wet_detection, extra_mass, hull_fraction, water)
         version = "still_transition_v1" if water is None else "wave_transition_v1"
     else:
         propeller = bindings.lookup_air(workspace._shaft_rpm)
@@ -140,12 +134,12 @@ def step(
     elif index % model.clock.control_stride == 0:
         if wet:
             table = model.propeller_map.table
-            water = wet_detection > 0.5
+            control_water = wet_detection > 0.5
             pid_options = {
                 "buoyancy_N": float(buoyancy.force_W[:, 2].sum()),
                 "added_mass_kg": extra_mass,
-                "inverse": lambda thrust: table.inverse(thrust, water),
-                "max_thrust_N": table.thrust_limit(water),
+                "inverse": lambda thrust: table.inverse(thrust, control_water),
+                "max_thrust_N": table.thrust_limit(control_water),
             }
         control_command, integral = model.pid(
             observation, reference, integral, model.clock.control_period_s, **pid_options,
