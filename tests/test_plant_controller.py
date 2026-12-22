@@ -84,5 +84,6 @@ class PlantControllerTest(unittest.TestCase):
         unit = prepare(cfg, root, plant_trial=dict(factor="kv_rpm_per_V", multiplier=1))
         a, b = simulate(nominal), simulate(unit)
         self.assertEqual(a.status, b.status)
+        self.assertEqual(a.report.acceptance, b.report.acceptance)
         for key, array in a.history.arrays.items():
             np.testing.assert_array_equal(array, b.history[key])
