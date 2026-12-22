@@ -10,9 +10,11 @@ from types import MappingProxyType
 import numpy as np
 
 from amphisim.backends.numpy_backend import solve
+from amphisim.calibration.build_tables import REFERENCE_TABLE_ID, load_reference_map
 from amphisim.configuration import ResolvedConfig
 from amphisim.core.clock import FixedClock
 from amphisim.core.types import constant_array
+from amphisim.propeller import PropellerMap
 from amphisim.vehicle.definition import DryBody, Geometry
 
 type Capability = tuple[str, str | bool]
@@ -21,6 +23,7 @@ type Implementation = Callable[..., object]
 # Register concrete implementations here as their numerical modules land.
 _IMPLEMENTATIONS: Mapping[Capability, Implementation] = MappingProxyType({
     ("rigid_body", "numpy"): solve,
+    ("static_map", "tabulated"): PropellerMap.lookup,
     ("motion_mode", "free"): partial(solve, mode="free"),
     ("motion_mode", "locked"): partial(solve, mode="locked"),
 })
@@ -105,11 +108,16 @@ class PreparedModel:
     inertia_com_kg_m2: np.ndarray
     geometry: Geometry
     dry_body: DryBody
+    propeller_map: PropellerMap | None
 
     def manifest(self) -> dict:
         result = self._config.snapshot()
         result["experiment_name"] = self.experiment_name
         result["active_capabilities"] = dict(self.implementations.keys())
+        if self.propeller_map is not None:
+            result["static_table"] = {
+                "id": REFERENCE_TABLE_ID, "sha256": self.propeller_map.source_sha256,
+            }
         return result
 
 
@@ -154,6 +162,15 @@ def prepare(
         snapshot["environment"]["gravity_mps2"],
         float(np.max(np.linalg.norm(geometry.hub_arm_B, axis=1))),
     )
+    propeller_map = None
+    static_capability = ("static_map", snapshot["effective_models"]["static_map"])
+    if registry[static_capability] is PropellerMap.lookup:
+        try:
+            propeller_map = load_reference_map(
+                config.resource_root, snapshot["propulsion"]["propeller"], snapshot["environment"],
+            )
+        except ValueError as error:
+            raise ValueError(f"scenario {scenario_id!r}: {error}") from error
     return PreparedModel(
         config, experiment_name, _freeze(snapshot),
         MappingProxyType({key: registry[key] for key in required}), clock,
@@ -161,4 +178,5 @@ def prepare(
         dry_body.inertia_B,
         geometry,
         dry_body,
+        propeller_map,
     )
