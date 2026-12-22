@@ -75,7 +75,7 @@ def assess_still(history, manifest):
                 good &= np.linalg.norm(differences[..., :2], axis=-1) <= 0.10
             return good
 
-        finish = reference["reference_start_s"] + reference["reference_duration_s"]
+        finish = reference["reference_start_s"] + (0. if reference["reference_mode"] == "step" else reference["reference_duration_s"])
         start = t[-1] - 1
         if start + 1e-12 >= max(finish, t[0]) and checks["run_complete"]:
             k = int(np.searchsorted(t, start))
@@ -87,6 +87,17 @@ def assess_still(history, manifest):
                             for value in (clearance, error, vz, tilt)]
             passed = bool(stable(*at_start) and stable(clearance[k:], error[k:], vz[k:], tilt[k:]).all())
             stability = "passed" if passed else "failed"
+            c0, e0, v0, a0 = at_start
+            criteria = {
+                "target_side": bool((c0 > 0).all() and (clearance[k:] > 0).all()),
+                "vertical_error": bool(abs(e0[2]) <= .05 and (abs(error[k:, 2]) <= .05).all()),
+                "vertical_speed": bool(abs(v0) <= .10 and (abs(vz[k:]) <= .10).all()),
+                "tilt": bool(a0 <= radians(10) and (tilt[k:] <= radians(10)).all()),
+            }
+            if scenario["horizontal_position_hold"]:
+                criteria["horizontal_error"] = bool(np.linalg.norm(e0[:2]) <= .10
+                                                    and (np.linalg.norm(error[k:, :2], axis=1) <= .10).all())
+            metrics["stability_criteria"] = criteria
             metrics["stability_window_start_s"] = float(start)
             metrics["stability_max_vertical_error_m"] = float(max(abs(at_start[1][2]), abs(error[k:, 2]).max()))
             metrics["stability_max_abs_vertical_speed_mps"] = float(max(abs(at_start[2]), abs(vz[k:]).max()))
@@ -107,6 +118,24 @@ def assess_still(history, manifest):
             recovery_after_last_crossing_s=recovered,
             peak_added_mass_kg=float(history["added_mass_kg"].max()),
         )
+        horizontal = np.linalg.norm(error[:, :2], axis=1)
+        metrics.update(final_horizontal_error_m=float(horizontal[-1]),
+                       last_two_seconds_horizontal_rms_m=float(np.sqrt(np.mean(horizontal[t >= t[-1] - 2]**2))),
+                       final_vertical_speed_mps=float(vz[-1]), peak_tilt_deg=float(np.rad2deg(tilt.max())),
+                       overcurrent_s=float(((history["I"][:-1] > current_limit).any(axis=1)).sum() * dt),
+                       peak_current_A=float(history["I"].max()))
+        if scenario["horizontal_position_hold"]:
+            checks["final_horizontal_error"] = bool(horizontal[-1] < .10)
+        if "allocation_stage" in history:
+            tick = np.flatnonzero(history["control_updated"])
+            if tick.size:
+                periods = np.diff(np.r_[t[tick], t[-1]])
+                metrics["command_saturated_s"] = float(periods[history["command_limited"][tick].any(axis=1)].sum())
+                metrics["allocation_infeasible_ticks"] = int((history["allocation_stage"][tick] == 4).sum())
+            metrics["recovery_active_s"] = float(history["recovering"][:-1].sum() * dt)
+        for field in ("near_outside", "exit_fr_outside", "rpm_clipped"):
+            if field in history:
+                metrics[f"{field}_s_per_rotor"] = (history[field][:-1].sum(axis=0) * dt).tolist()
         local = [e["time_s"] for batch in crossings["local"].values() for e in batch]
         if direction == "exit" and local:
             weight = resolved["vehicle"]["mass_properties"]["dry_mass_kg"] * resolved["environment"]["gravity_mps2"]

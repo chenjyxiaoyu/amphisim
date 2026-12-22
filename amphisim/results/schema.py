@@ -96,7 +96,29 @@ WAVE_FIELDS = MappingProxyType({
 })
 
 
+CONTROL_FIELDS = MappingProxyType({
+    "reference_position_world_m": WET_FIELDS["reference_position_world_m"],
+    "reference_velocity_world_mps": Field("m/s", "current reference velocity in W", (3,)),
+    "observation_time_s": Field("s", "measurement timestamp, -1 while awaiting first measurement"),
+    "command_curve_weights": Field("1", "adopted T and Q water weights, -1 between updates", (4, 2)),
+    "command_target_rpm": Field("rpm", "nominal command rpm on update", (4,)),
+    "command_target_thrust_N": Field("N", "allocated command thrust on update", (4,)),
+    "command_thrust_limit_N": Field("N", "per-rotor equal-load preliminary bound", (4,)),
+    "requested_wrench": Field("N, N·m", "requested thrust and body moments on update", (4,)),
+    "allocated_wrench": Field("N, N·m", "steady attainable thrust and body moments on update", (4,)),
+    "allocation_stage": Field("1", "0 direct, 1 yaw, 2 thrust, 3 roll/pitch, 4 infeasible, -1 held", dtype="int64"),
+    "allocation_yaw_degenerate": Field("1", "yaw slope is degenerate", dtype="bool"),
+    "allocation_candidate_bus_V": Field("V", "steady feasibility bus estimate on update"),
+    "allocation_candidate_current_A": Field("A", "steady feasibility currents on update", (4,)),
+    "recovering": Field("1", "current recovery decision", dtype="bool"),
+    "desired_thrust_axis_world": Field("1", "requested thrust axis on update", (3,)),
+    "priority_integrals_m_s": Field("m·s", "committed x, y, z priority integrals", (3,)),
+})
+
+
 def fields_for(row):
     if "wake_frame_step" in row:
-        return WAVE_FIELDS
-    return WET_FIELDS if "regime" in row else FIELDS
+        fields = WAVE_FIELDS
+    else:
+        fields = WET_FIELDS if "regime" in row else FIELDS
+    return {**fields, **CONTROL_FIELDS} if "observation_time_s" in row else fields

@@ -6,25 +6,26 @@ from functools import partial
 from hashlib import sha256
 import json
 from pathlib import Path
-from math import expm1
+from math import cos, expm1, sin, tan
 import re
 from types import MappingProxyType
 
 import numpy as np
 
 from amphisim.backends.numpy_backend import solve
-from amphisim.calibration.build_tables import REFERENCE_TABLE_ID, load_exit_curve, load_reference_map
+from amphisim.calibration.build_tables import REFERENCE_TABLE_ID, load_exit_curve, load_near_water, load_reference_map
 from amphisim.configuration import ResolvedConfig
-from amphisim.control.allocation import x_pid_mixer
-from amphisim.control.command import AirCommand, AirCommandMap, hold_duty
+from amphisim.control.allocation import PriorityAllocation, x_pid_mixer
+from amphisim.control.command import AirCommand, AirCommandMap, PriorityCommandMap, hold_duty
+from amphisim.control.attitude_priority import AttitudePriority
 from amphisim.control.controller import AirPID
-from amphisim.control.observations import Observation, sample_ideal
+from amphisim.control.observations import LimitedSensor, Observation, sample_ideal
 from amphisim.core.clock import FixedClock
 from amphisim.core.types import BodyState, LoadTerms, Reference, constant_array
 from amphisim.motor import BatteryParams, BusSolution, MotorParams, SharedBus, solve_shared_bus
 from amphisim.propeller import PropellerLoad, PropellerMap
 from amphisim.simulation.initialize import trim_air
-from amphisim.simulation.reference import HoverReference, SmoothReference
+from amphisim.simulation.reference import HoverReference, LinearReference, SmoothReference
 from amphisim.simulation.static_heave import trim_still
 from amphisim.simulation.still_water import StillWaterBindings, buoyancy, sample, wave_evaluation
 from amphisim.environment.water_surface import LinearWaves, StillWater
@@ -55,6 +56,15 @@ _IMPLEMENTATIONS: Mapping[Capability, Implementation] = MappingProxyType({
     ("trim", "air_symmetric"): trim_air,
     ("control_mode", "fixed_duty"): hold_duty,
     ("control_mode", "air_pid"): AirPID.compute,
+    ("control_mode", "pid"): AirPID.compute,
+    ("control_mode", "attitude_priority"): AttitudePriority.request,
+    ("control_mode", "wet_switch"): AttitudePriority.request,
+    ("allocation", "bus_checked"): PriorityAllocation.from_geometry,
+    ("horizontal_position_hold", True): AttitudePriority.request,
+    ("observation_mode", "limited"): LimitedSensor.sample,
+    ("recording.level", "full"): dict,
+    ("reference_mode", "smooth"): SmoothReference,
+    **{("reference_mode", mode): LinearReference for mode in ("ramp", "inclined", "step")},
     ("allocation", "air_pid_bounded"): x_pid_mixer,
     ("reference_mode", "hover_constant"): HoverReference,
     ("observation_mode", "ideal"): sample_ideal,
@@ -66,9 +76,6 @@ _IMPLEMENTATIONS: Mapping[Capability, Implementation] = MappingProxyType({
 _STILL_IMPLEMENTATIONS = {
     ("motion_mode", "heave"): partial(solve, mode="heave"),
     ("trim", "symmetric"): trim_still,
-    ("control_mode", "pid"): AirPID.compute,
-    ("reference_mode", "smooth"): SmoothReference,
-    ("allocation", "bus_checked"): x_pid_mixer,
     ("water_surface.mode", "still"): StillWater,
     ("buoyancy_model", "distributed"): buoyancy,
     ("wave_load_model", "central"): evaluate_central,
@@ -227,11 +234,14 @@ class PreparedModel:
     heave: bool = False
     wet_detection_alpha: float = 0.0
     model_digest: str | None = None
+    priority: AttitudePriority | None = None
+    priority_command: PriorityCommandMap | None = None
+    sensor: LimitedSensor | None = None
 
     def manifest(self) -> dict:
         result = self._config.snapshot()
         result["experiment_name"] = self.experiment_name
-        if self.pid is not None:
+        if self.pid is not None or self.priority is not None:
             result["control_clock"] = {"period_s": self.clock.control_period_s,
                                        "stride": self.clock.control_stride}
         result["active_capabilities"] = dict(self.implementations.keys())
@@ -255,14 +265,18 @@ class PreparedModel:
                     "rotors": "background_analytic" if water.background_rate else "local_continuous",
                     "retained_water": "local_sample_difference" if water.background_rate else "local_continuous",
                 }
-            result["observations"] = {
-                "body_and_shaft": "ideal_committed_state",
-                "medium": "filtered_detection_surface_hub_clearance",
-                "control_buoyancy": "current_distributed_buoyancy",
-                "control_added_mass": "current_centered_inertia_estimate",
-            }
             result["model_digest"] = self.model_digest
-            result["capability_gaps"] = ["sensor_observations"]
+        result["observations"] = {
+            "body_and_shaft": "ideal_committed_state" if self.sensor is None else "simulated_timestamped_sensor",
+            "medium": "filtered_detection_surface_hub_clearance" if self.sensor is None else "filtered_simulated_wet_switch",
+            "command_weights": (
+                "ideal_exiting_rotor_weights" if self.priority is not None and self.sensor is None
+                and result["scenario"]["control_mode"] == "attitude_priority" and result["scenario"]["crossing"] == "exit"
+                else "pure_medium_by_detection"
+            ),
+            "control_hydrostatics": "calm_estimate" if self.priority is not None or self.sensor is not None
+                else "current_distributed_buoyancy",
+        }
         return result
 
 
@@ -282,7 +296,7 @@ def prepare(
     ):
         raise ValueError("experiment_name must be a safe ID distinct from scenario_id")
     scenario = snapshot["scenario"]
-    wet = scenario["crossing"] != "hover"
+    wet = scenario["crossing"] != "hover" or scenario["near_water_model"] != "off"
     registry = dict(_IMPLEMENTATIONS)
     if wet:
         registry.update(_STILL_IMPLEMENTATIONS)
@@ -363,43 +377,71 @@ def prepare(
     air_step = None
     pid = None
     reference = None
-    pid_key = ("control_mode", "pid" if wet else "air_pid")
-    allocation = "bus_checked" if wet else "air_pid_bounded"
-    if pid_key in required and (propeller_map is not None or registry[pid_key] is AirPID.compute):
+    mode = dict(required)["control_mode"]
+    priority = priority_command = None
+    sensor = None
+    if not fixed_duty and scenario["observation_mode"] == "limited":
+        sensor = LimitedSensor(**scenario.get("limited_sensor", {}))
+    if mode in ("pid", "air_pid", "attitude_priority", "wet_switch") and (
+        propeller_map is not None or registry[("control_mode", mode)] is _IMPLEMENTATIONS[("control_mode", mode)]
+    ):
         if propeller_map is None:
-            raise ValueError(f"scenario {scenario_id!r}: air PID requires a reversible static map")
+            raise ValueError(f"scenario {scenario_id!r}: control requires a reversible static map")
+        table = propeller_map.table
         def inverse(thrust):
             result = propeller_map.rpm_for_thrust(thrust, "air", strict=True)
             return result.rpm, result.Q_Nm
-        command_map = AirCommandMap(
-            inverse, float(propeller_map.table.thrust_N[0, -1]), powertrain.ke_kt,
+        electrical = AirCommandMap(
+            inverse, float(table.thrust_N[0, -1]), powertrain.ke_kt,
             powertrain.winding_resistance_ohm, powertrain.no_load_current_A,
             powertrain.current_limit_A, powertrain.esc_gain, battery.open_circuit_voltage_V,
-            battery.battery_resistance_ohm, loaded_feedforward=not wet,
+            battery.battery_resistance_ohm, loaded_feedforward=scenario["crossing"] == "hover",
         )
-        gains = scenario["control"]
-        attitude = snapshot["controller"]
-        position = scenario["position_control"]
-        controller = AirPID(
-            dry_body.mass_kg, dry_body.gravity_mps2, dry_body.inertia_B,
-            (gains["kp_per_s2"], gains["kd_per_s"], gains["ki_per_s3"]), gains["integral_limit_m_s"],
-            constant_array(attitude["attitude_kp"]), constant_array(attitude["attitude_kd"]),
-            (position["kp_per_s2"], position["kd_per_s"]) if scenario["horizontal_position_hold"] else None,
-            position["tilt_limit_rad"], registry[("allocation", allocation)](geometry, shaft_layout),
-            command_map,
-        )
-        pid = partial(registry[pid_key], controller)
-        if not wet:
-            reference = registry[("reference_mode", "hover_constant")](
-                scenario["reference"]["target_z_m"], scenario["yaw_reference_rad"],
+        gains, attitude = scenario["control"], snapshot["controller"]
+        vertical = (gains["kp_per_s2"], gains["kd_per_s"], gains["ki_per_s3"])
+        hold = scenario["horizontal_position_hold"]
+        if mode in ("pid", "air_pid"):
+            position = scenario["position_control"]
+            mixer = registry[("allocation", "air_pid_bounded")] if mode == "air_pid" else x_pid_mixer
+            controller = AirPID(
+                dry_body.mass_kg, dry_body.gravity_mps2, dry_body.inertia_B, vertical, gains["integral_limit_m_s"],
+                constant_array(attitude["attitude_kp"]), constant_array(attitude["attitude_kd"]),
+                (position["kp_per_s2"], position["kd_per_s"]) if hold else None,
+                position["tilt_limit_rad"], mixer(geometry, shaft_layout), electrical,
             )
-    if wet:
+            pid = partial(registry[("control_mode", mode)], controller)
+        else:
+            priority = AttitudePriority(
+                dry_body.mass_kg, dry_body.gravity_mps2, dry_body.inertia_B, vertical, gains["integral_limit_m_s"],
+                tuple(attitude["priority_xy_pid"]), attitude["priority_xy_integral_limit_m_s"],
+                attitude["priority_tilt_rad"], tuple(attitude["priority_attitude_kp"]),
+                tuple(attitude["priority_attitude_kd"]), attitude["recovery_enter_rad"],
+                attitude["recovery_exit_rad"], attitude["recovery_exit_rate_radps"],
+                attitude["engage_s"], hold,
+            )
+            allocator = registry[("allocation", "bus_checked")](geometry, shaft_layout)
+            priority_command = PriorityCommandMap(table.rpm_grid, table.thrust_N, table.torque_Nm,
+                                                 electrical, allocator, attitude["speed_feedback"], scenario["crossing"] == "hover")
+    if wet or pid is not None or priority is not None:
         trajectory = scenario["reference"]
-        reference = registry[("reference_mode", "smooth")](
-            trajectory["initial_z_m"], trajectory["target_z_m"], trajectory["reference_start_s"],
-            trajectory["reference_duration_s"], scenario["yaw_reference_rad"],
-        )
-    if fixed_duty or pid is not None:
+        ref_kind = dict(required)["reference_mode"]
+        yaw = scenario["yaw_reference_rad"]
+        factory = registry[("reference_mode", ref_kind)]
+        endpoints = (trajectory["initial_z_m"], trajectory["target_z_m"], trajectory["reference_start_s"],
+                     trajectory["reference_duration_s"], yaw)
+        if ref_kind == "hover_constant":
+            reference = factory(trajectory["target_z_m"], yaw)
+        elif ref_kind == "smooth":
+            reference = factory(*endpoints)
+        else:
+            xy, delta = (0., 0.), (0., 0.)
+            if ref_kind == "inclined":
+                xy = tuple(scenario["initial_position_xy_m"])
+                distance = abs(endpoints[1] - endpoints[0]) * tan(trajectory["inclination_rad"])
+                angle = trajectory["trajectory_heading_rad"]
+                delta = (distance * cos(angle), distance * sin(angle))
+            reference = factory(*endpoints, xy, delta, ref_kind == "step")
+    if fixed_duty or pid is not None or priority is not None:
         lookup = registry[static_capability]
         if lookup is PropellerMap.lookup:
             lookup_air = partial(lookup, propeller_map, mode="air")
@@ -460,6 +502,8 @@ def prepare(
                 if still.water.near is not None:
                     near = still.water.near
                     inputs["near_water"] = [near.height_ratio.tolist(), near.disk_loading.tolist(), near.gains.tolist()]
+            if priority is not None or sensor is not None:
+                inputs["control_runtime"] = "priority_control_v1"
             digest = sha256(json.dumps(inputs, sort_keys=True, allow_nan=False).encode()).hexdigest()
     return PreparedModel(
         config, experiment_name, _freeze(snapshot),
@@ -478,7 +522,7 @@ def prepare(
         body_solver,
         partial(pulse_term, start_s=scenario["pulse_start_s"], duration_s=scenario["pulse_duration_s"],
                 moment_xy_B=(scenario["pulse_roll_Nm"], scenario["pulse_pitch_Nm"])),
-        still, heave, -expm1(-clock.dt_s / scenario["control"]["wet_detection_tau_s"]) if wet else 0.0, digest,
+        still, heave, -expm1(-clock.dt_s / scenario["control"]["wet_detection_tau_s"]) if wet or sensor is not None else 0.0, digest, priority, priority_command, sensor,
     )
 
 
@@ -530,12 +574,8 @@ def _water_models(snapshot, root, displacement, geometry, prop):
                                  scenario["hydro_drag_scale"], models["rotational_inertia"]) if use_sectional else None)
     retained = (RetainedWater.build(displacement.shape_B_m2, scenario["hull_film_thickness_m"],
                                     scenario["hull_film_drain_time_s"], density, gravity) if use_retained else None)
-    near = None
-    if near_id != "off":
-        calibration = json.loads((root / "configs/calibrations" / (scenario["near_water_calibration"] + ".json")).read_text())
-        row = calibration["profiles"][near_id]
-        near = NearWaterTable.from_coefficients(calibration["height_over_radius"], row["rpm"], row["radius_m"],
-                                               row["thrust_coefficient"], row["torque_coefficient"])
+    near = load_near_water(root, near_id, env["air_density_kg_m3"],
+                           calibration_id=scenario["near_water_calibration"])
     blades = {2: .60, 3: .74, 4: .83}
     if coupled and wake != "off" and prop.params.B not in blades:
         raise ValueError("vortex coupling requires a calibration for the configured blade count")

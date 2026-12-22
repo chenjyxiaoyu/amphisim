@@ -111,3 +111,15 @@ def sample(model, state, points, rpm, time_s, advance):
                             empirical_film=binding.empirical_film,
                             damping_fraction=float(wet.volume_m3.sum() / binding.hull.displacement_m3))
     return WetEvaluation(loads, disk, directions, static, hull, (static, hull.terms), clearance, clearance)
+
+
+def control_hydrostatics(model, observed_points, altitude_m):
+    """Estimate forces from the observed pose and a calm datum."""
+    _, loads = buoyancy(model, observed_points)
+    hull = model.wet_step.hull
+    water = model.wet_step.water
+    datum = water.surface.height_m if water is not None and isinstance(water.surface, StillWater) else 0.
+    u = np.clip(-(altitude_m - datum) / hull.half_height_m, -1., 1.)
+    fraction = (1 + u)**2 * (2 - u) / 4
+    added = hull.added_mass_coefficient * hull.water_density_kg_m3 * hull.displacement_m3 * fraction
+    return float(loads.force_W[:, 2].sum()), float(added)

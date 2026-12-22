@@ -42,14 +42,14 @@ class PrepareTests(unittest.TestCase):
         self.assertTrue(model.manifest()["requested"]["overrides"])
 
     def test_collects_missing_capabilities_after_resolution(self):
-        cfg = self.resolver.resolve("spectrum_coupled_exit")
+        cfg = self.resolver.resolve("spectrum_coupled_exit", overrides={"model_versions": {"disk": "sectors", "static_map": "bemt"}})
         required = required_capabilities(cfg)
         self.assertIn(("wake_model", "dynamic"), required)
         self.assertIn(("blade_film_inertia", True), required)
         with self.assertRaises(MissingCapabilities) as failure:
             prepare(cfg, ROOT, implementations={required[0]: lambda: None})
         self.assertEqual(failure.exception.missing,
-                         (("reference_mode", "ramp"), ("control_mode", "attitude_priority"), ("horizontal_position_hold", True)))
+                         (("static_map", "bemt"), ("disk", "sectors")))
         self.assertNotIn(("wake_model", "dynamic"), failure.exception.missing)
         self.assertIn("spectrum_coupled_exit", str(failure.exception))
 

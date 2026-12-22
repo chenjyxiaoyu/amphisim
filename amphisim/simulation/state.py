@@ -6,6 +6,8 @@ from numbers import Integral
 import numpy as np
 from numpy.typing import NDArray
 
+from amphisim.control.attitude_priority import PriorityState
+from amphisim.control.observations import SensorState
 from amphisim.core.types import BodyState, constant_array
 from amphisim.propeller.transition import DirectionState
 from amphisim.environment.wake_grid import WakeFrame
@@ -46,6 +48,8 @@ class RunState:
     hull_fraction: float | None = None
     wet_detection: NDArray[np.float64] | None = None
     medium: MediumState | None = None
+    priority: PriorityState = PriorityState()
+    sensor: SensorState = SensorState()
 
     def __post_init__(self) -> None:
         if isinstance(self.step, bool) or not isinstance(self.step, Integral) or self.step < 0:

@@ -2,12 +2,14 @@
 
 import numpy as np
 
+from amphisim.results.crossing import detect_crossings
 from amphisim.results.still_water import assess_still
 
 
 def assess(history, manifest: dict) -> dict:
     """Evaluate numeric health, trim, and trajectory limits without re-running physics."""
-    if "water_surface.mode" in manifest["resolved_config"].get("active_capabilities", {}):
+    scenario = manifest["resolved_config"]["scenario"]
+    if scenario["crossing"] != "hover":
         return assess_still(history, manifest)
     checks = {}
     failures = []
@@ -77,6 +79,20 @@ def assess(history, manifest: dict) -> dict:
                        peak_bus_residual_V=float(abs(history["bus_residual_V"]).max()),
                        peak_tilt_rad=float(tilt.max()),
                        peak_tilt_time_s=float(history["t"][tilt.argmax()]), assessed_samples=count)
+        if "near_outside" in history:
+            rotor_ids = manifest["resolved_config"]["rotor_ids"]
+            events = detect_crossings(history["t"], history["height_local_m"], rotor_ids)
+            rule("no_unintended_crossing", not events and (history["disk_min_clearance_m"] > 0).all(),
+                 "disk_min_clearance_m")
+            radius = manifest["resolved_config"]["propulsion"]["propeller"]["params"]["D"] / 2
+            metrics.update(
+                initial_hub_clearance_m=history["height_background_m"][0].tolist(),
+                initial_height_over_radius=(history["height_background_m"][0] / radius).tolist(),
+                near_water_clipped_s_per_rotor=(history["near_outside"][:-1].sum(axis=0) * dt).tolist(),
+                peak_near_thrust_increment_N=float(abs(history["near_thrust_N"]).max()),
+                peak_near_torque_increment_Nm=float(abs(history["near_torque_Nm"]).max()),
+                unintended_crossings=len(events),
+            )
     trim = manifest.get("trim")
     trim_fields = ("force_residual_W_N", "moment_residual_B_Nm", "shaft_torque_residual_Nm")
     tolerances = (1e-5, 1e-6, 1e-8)

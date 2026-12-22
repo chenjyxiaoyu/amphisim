@@ -7,11 +7,11 @@ import numpy as np
 from numpy.typing import NDArray
 
 from amphisim.control.command import AirCommand
-from amphisim.control.observations import Observation
+from amphisim.control.observations import Observation, filtered_wet
 from amphisim.core.types import BodyLoads, BodySolution, BodyState, Reference, constant_array
 from amphisim.motor import ElectricalStep, advance as advance_motor
 from amphisim.propeller import PropellerLoad
-from amphisim.simulation.still_water import StillWaterDiagnostics
+from amphisim.simulation.still_water import StillWaterDiagnostics, control_hydrostatics
 from amphisim.propeller.transition import TransitionLoads
 from amphisim.simulation.state import RunState
 from amphisim.vehicle.assembly import assemble, rotor_terms
@@ -34,7 +34,7 @@ class StepView:
     reference: Reference | None
     kinematics: Kinematics
     propeller: PropellerLoad | TransitionLoads
-    observation: Observation
+    observation: Observation | None
     duty: NDArray[np.float64]
     electrical: ElectricalStep
     loads: BodyLoads
@@ -42,6 +42,11 @@ class StepView:
     control_updated: bool
     control_command: AirCommand | None
     wet_diagnostics: StillWaterDiagnostics | None = None
+    observed_time_s: float = -1.
+    command_weights: np.ndarray | None = None
+    desired_axis_W: np.ndarray | None = None
+    recovery_active: bool = False
+    extended_control: bool = False
 
 
 class StepError(RuntimeError):
@@ -100,7 +105,7 @@ def step(
     directions = state.directions
     valid = state.wet_reference_valid
     hull_fraction = state.hull_fraction
-    pid_options = {}
+    wet_switch = np.zeros(4, dtype=bool)
     version = "static_air"
     medium = state.medium
     added_matrix = film_inertia = None
@@ -117,7 +122,8 @@ def step(
         directions = tuple(item.candidate for item in wet_loads.directions)
         valid = np.array([item.reference_valid for item in directions])
         hull_fraction = hull.displaced_fraction
-        wet_detection = wet_detection + ((wet_loads.detection_clearance < 0) - wet_detection) * model.wet_detection_alpha
+        wet_switch = wet_loads.detection_clearance < 0
+        wet_detection = filtered_wet(wet_detection, wet_switch, model.wet_detection_alpha)
         diagnostics = StillWaterDiagnostics(wet_loads.local_clearance, wet_loads.disk, wet_loads.directions,
                                             wet_detection, extra_mass, hull_fraction, water)
         version = "still_transition_v1" if water is None else "wave_transition_v1"
@@ -126,27 +132,58 @@ def step(
         terms = (bindings.damping_load(state.body.angular_velocity_B),)
     pulse = model.pulse_load(time_s)
 
-    observation = bindings.observe(state.body, speed)
-    integral = state.height_integral_m_s
-    control_command = None
-    if model.pid is None:
-        command = bindings.command(state.duty)
-    elif index % model.clock.control_stride == 0:
-        if wet:
-            table = model.propeller_map.table
-            control_water = wet_detection > 0.5
-            pid_options = {
-                "buoyancy_N": float(buoyancy.force_W[:, 2].sum()),
-                "added_mass_kg": extra_mass,
-                "inverse": lambda thrust: table.inverse(thrust, control_water),
-                "max_thrust_N": table.thrust_limit(control_water),
-            }
-        control_command, integral = model.pid(
-            observation, reference, integral, model.clock.control_period_s, **pid_options,
-        )
-        command = control_command.duty
+    sensor_state = state.sensor
+    detection = wet_detection
+    observed_time = time_s
+    if model.sensor is None:
+        observation = bindings.observe(state.body, speed)
     else:
-        command = state.duty
+        sensor_state = model.sensor.sample(sensor_state, index, dt_s, state.body, speed, wet_switch,
+                                           model.wet_detection_alpha)
+        available = sensor_state.available
+        observation = None if available is None else available.observation
+        observed_time = -1. if available is None else available.time_s
+        detection = sensor_state.detection
+
+    integral, priority_state = state.height_integral_m_s, state.priority
+    control_command = None
+    weights = desired_axis = None
+    recovery_active = priority_state.recovering
+    command = state.duty
+    on_tick = index % model.clock.control_stride == 0 and observation is not None
+    if model.pid is None and model.priority is None:
+        command = bindings.command(state.duty)
+    elif on_tick:
+        in_water = np.zeros(4, dtype=bool) if detection is None else np.asarray(detection) > .5
+        weights = np.repeat(in_water[:, None], 2, axis=1).astype(float)
+        buoyancy_N = added_mass = 0.
+        if wet:
+            if model.priority is not None or model.sensor is not None:
+                observed_points = points if model.sensor is None else kinematics(model.geometry, observation.body)
+                buoyancy_N, added_mass = control_hydrostatics(model, observed_points, observation.body.position_W[2])
+            else:
+                buoyancy_N, added_mass = float(buoyancy.force_W[:, 2].sum()), extra_mass
+        period = model.clock.control_period_s
+        if model.priority is not None:
+            scenario = model.configuration["scenario"]
+            if wet and model.sensor is None and scenario["control_mode"] == "attitude_priority" and scenario["crossing"] == "exit":
+                exiting = np.array([item.regime == "exiting" for item in wet_loads.directions])
+                weights[exiting] = propeller.used[exiting]
+            demand = model.priority.request(observation, reference, priority_state, period,
+                                             buoyancy_N=buoyancy_N, added_mass_kg=added_mass)
+            control_command = model.priority_command.compute(demand, observation.shaft_speed_radps, weights)
+            priority_state = demand.feedback(float(control_command.thrust_N.sum()))
+            desired_axis = demand.desired_axis_W
+            recovery_active = priority_state.recovering
+        else:
+            options = {}
+            if wet:
+                table = model.propeller_map.table
+                options = {"buoyancy_N": buoyancy_N, "added_mass_kg": added_mass,
+                           "inverse": lambda thrust: table.inverse(thrust, in_water),
+                           "max_thrust_N": table.thrust_limit(in_water)}
+            control_command, integral = model.pid(observation, reference, integral, period, **options)
+        command = control_command.duty
     duty = state.duty if command is state.duty else constant_array(command)
     electrical = advance_motor(
         duty, speed, propeller.Q_Nm, dt_s, model.powertrain, model.shaft_layout,
@@ -174,11 +211,13 @@ def step(
         _validate_body(next_body, index, time_s, "body_candidate")
 
     view = StepView(time_s, state, reference, points, propeller, observation, duty, electrical, loads, body,
-                    control_command is not None, control_command, diagnostics)
+                    control_command is not None, control_command, diagnostics, observed_time, weights, desired_axis,
+                    recovery_active, model.priority is not None or model.sensor is not None)
     if next_body is None:
         return view, state
     candidate = RunState(next_body, electrical.shaft.omega_next_radps, duty,
                          valid, step=index + 1, previous_bus_V=electrical.bus.bus_V,
                          height_integral_m_s=integral, directions=directions,
-                         hull_fraction=hull_fraction, wet_detection=wet_detection, medium=medium)
+                         hull_fraction=hull_fraction, wet_detection=wet_detection, medium=medium,
+                         priority=priority_state, sensor=sensor_state)
     return view, candidate

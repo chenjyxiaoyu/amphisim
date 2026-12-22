@@ -25,8 +25,8 @@ def validate_scenario(scenario, environment, fail):
     if hold and scenario["motion_mode"] != "free":
         fail("scenario.horizontal_position_hold", "incompatible with locked motion")
     if reference["reference_mode"] == "inclined":
-        if scenario["motion_mode"] != "free" or not hold:
-            fail("scenario.reference.reference_mode", "inclined requires free motion and horizontal hold")
+        if scenario["motion_mode"] != "free":
+            fail("scenario.reference.reference_mode", "inclined requires free motion")
         for key in ("inclination_deg", "trajectory_heading_deg"):
             if key not in reference:
                 fail(f"scenario.reference.{key}", "required for inclined reference")

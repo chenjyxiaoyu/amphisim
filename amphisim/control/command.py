@@ -7,6 +7,7 @@ from math import sqrt, tau
 import numpy as np
 from numpy.typing import NDArray
 
+from amphisim.control.allocation import PriorityAllocation
 from amphisim.core.types import constant_array
 
 
@@ -21,6 +22,13 @@ class AirCommand:
     thrust_N: NDArray[np.float64]
     rpm: NDArray[np.float64]
     limited: NDArray[np.bool_]
+    requested_wrench: np.ndarray | None = None
+    achieved_wrench: np.ndarray | None = None
+    thrust_limit: np.ndarray | None = None
+    allocation_stage: int = 0
+    yaw_degenerate: bool = False
+    candidate_bus_V: float = 0.
+    candidate_current_A: np.ndarray | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,3 +79,74 @@ class AirCommandMap:
                     lo, adopted, solution = scale, trial, feasible
         rpm, duty = solution
         return AirCommand(constant_array(duty), adopted, rpm, adopted != requested)
+
+
+@dataclass(frozen=True, slots=True)
+class PriorityCommandMap:
+    rpm_grid: np.ndarray
+    thrust_rows: np.ndarray
+    torque_rows: np.ndarray
+    electrical: AirCommandMap
+    allocation: PriorityAllocation
+    speed_feedback: float
+    loaded_feedforward: bool
+
+    def compute(self, demand, speed, weights):
+        electrical = self.electrical
+        rpm_grid = self.rpm_grid
+        thrust = self.thrust_rows[0] + weights[:, :1] * (self.thrust_rows[1] - self.thrust_rows[0])
+        torque = self.torque_rows[0] + weights[:, 1:] * (self.torque_rows[1] - self.torque_rows[0])
+        gain, k, resistance = electrical.esc_gain, electrical.ke_kt, electrical.resistance
+        voc, rb = electrical.open_circuit_V, electrical.battery_resistance
+        currents = torque / k[:, None] + electrical.idle_current[:, None]
+        required = (k[:, None] * rpm_grid * (tau / 60) + resistance[:, None] * currents) / gain[:, None]
+        allowed = (currents <= electrical.limit_current[:, None]) & (required <= voc - 4 * rb * currents)
+        limits = np.max(np.where(allowed, thrust, 0.), axis=1)
+        actual_rpm = speed * (60 / tau)
+        def interpolate(values, x, rows):
+            return np.array([np.interp(value, nodes, row) for value, nodes, row in zip(values, x, rows, strict=True)])
+        grid = np.broadcast_to(rpm_grid, thrust.shape)
+        actual_thrust = interpolate(actual_rpm, grid, thrust)
+        actual_torque = interpolate(actual_rpm, grid, torque)
+        yaw_slope = np.divide(actual_torque, actual_thrust, out=torque[:, -1] / thrust[:, -1], where=actual_thrust >= 1e-6)
+
+        def candidate(target):
+            rpm = interpolate(target, thrust, grid)
+            q = interpolate(rpm, grid, torque)
+            current = np.where(target > 0, q / k + electrical.idle_current, 0.)
+            voltage = (k * rpm * (tau / 60) + resistance * current) / gain
+            discriminant = voc**2 - 4 * rb * float(voltage @ current)
+            if discriminant < 0 or np.any(current > electrical.limit_current):
+                return None
+            bus = .5 * (voc + sqrt(discriminant))
+            if np.any(voltage > bus):
+                return None
+            feedback = self.speed_feedback * k * (rpm * (tau / 60) - speed) / gain
+            duty = np.where(target > 0, np.clip((voltage + feedback) / (bus if self.loaded_feedforward else voc), 0., 1.), 0.)
+            return rpm, q, duty, bus, current
+
+        requested = np.r_[demand.thrust_N, demand.moment_B]
+        trial = requested.copy()
+        target, degenerate = self.allocation.mix(trial[0], trial[1:], limits, yaw_slope)
+        solution = candidate(target)
+        stage = 0
+        if solution is None:
+            for stage, indices in enumerate(((3,), (0,), (1, 2)), start=1):
+                for numerator in range(15, -1, -1):
+                    trial[list(indices)] = requested[list(indices)] * (numerator / 16)
+                    target, degenerate = self.allocation.mix(trial[0], trial[1:], limits, yaw_slope)
+                    solution = candidate(target)
+                    if solution is not None:
+                        break
+                if solution is not None:
+                    break
+        if solution is None:
+            target = np.zeros(4)
+            solution = (target, target, target, voc, target)
+            stage = 4
+        rpm, q, duty, bus, current = solution
+        achieved = self.allocation.wrench(target, q)
+        mixed = self.allocation.wrench(target, yaw_slope * target)
+        limited = np.full(4, stage > 0 or not np.allclose(mixed, requested, atol=1e-7, rtol=0))
+        return AirCommand(constant_array(duty), target, rpm, limited, requested, achieved, limits,
+                          stage, degenerate, bus, current)

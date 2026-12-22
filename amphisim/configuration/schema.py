@@ -41,10 +41,11 @@ SCENARIO = {
     "near_water_model": "off bai025 bai056",
     "control_mode": "pid attitude_priority wet_switch",
     "observation_mode": "ideal limited",
+    "limited_sensor?": {**numbers("period_s? delay_s? max_age_s? noise_std? bias?"), "seed?": int},
     "timing": numbers("dt_s duration_s control_period_s?"),
     "reference": {
         **numbers("initial_z_m target_z_m reference_start_s reference_duration_s inclination_deg? trajectory_heading_deg?"),
-        "reference_mode": "smooth ramp inclined",
+        "reference_mode": "smooth ramp inclined step",
     },
     "position_control": numbers("kp_per_s2 kd_per_s tilt_limit_deg"),
     "control": numbers("kp_per_s2 kd_per_s ki_per_s3 integral_limit_m_s wet_detection_tau_s"),

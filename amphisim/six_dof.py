@@ -22,6 +22,8 @@ from amphisim.simulation.state import MediumState, RunState
 from amphisim.results.wake import WakeRecorder
 from amphisim.environment.wake_grid import WakeFrame
 from amphisim.core.types import BodyState
+from amphisim.control.attitude_priority import PriorityState
+from amphisim.control.observations import Measurement, Observation, SensorState
 from amphisim.propeller.transition import DirectionState
 from amphisim.simulation.run import simulate
 from amphisim.visualization.plots import render_hover
@@ -49,6 +51,21 @@ def load_checkpoint(path: str | Path) -> Checkpoint:
             if medium["frame"] is not None:
                 medium["frame"] = WakeFrame(**medium["frame"])
             state["medium"] = MediumState(**medium)
+        priority = state.get("priority")
+        if priority is not None:
+            priority["xy_integral"] = tuple(priority["xy_integral"])
+            state["priority"] = PriorityState(**priority)
+        sensor = state.get("sensor")
+        if sensor is not None:
+            def measurement(item):
+                observed = item["observation"]
+                observation = Observation.from_measurement(BodyState(**observed["body"]), observed["shaft_speed_radps"])
+                return Measurement(item["time_s"], observation, tuple(item["wet_switch"]))
+            state["sensor"] = SensorState(
+                None if sensor["available"] is None else measurement(sensor["available"]),
+                tuple(map(measurement, sensor["pending"])),
+                None if sensor["detection"] is None else tuple(sensor["detection"]),
+            )
         checkpoint = Checkpoint(data["model_digest"], RunState(**state))
         return checkpoint
     except (KeyError, TypeError, ValueError) as error:

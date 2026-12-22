@@ -91,6 +91,27 @@ def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
         "acceleration_world_mps2": view.body_solution.acceleration_W,
         "solve_residual": view.body_solution.residual,
     }
+    if view.extended_control:
+        command = view.control_command
+        allocated = command is not None and command.requested_wrench is not None
+        row.update(
+            reference_position_world_m=view.reference.position_W,
+            reference_velocity_world_mps=view.reference.velocity_W,
+            observation_time_s=view.observed_time_s,
+            command_curve_weights=np.full((4, 2), -1.) if view.command_weights is None else view.command_weights,
+            command_target_rpm=np.zeros(4) if command is None else command.rpm,
+            command_target_thrust_N=np.zeros(4) if command is None else command.thrust_N,
+            command_thrust_limit_N=command.thrust_limit if allocated else np.zeros(4),
+            requested_wrench=command.requested_wrench if allocated else np.zeros(4),
+            allocated_wrench=command.achieved_wrench if allocated else np.zeros(4),
+            allocation_stage=command.allocation_stage if allocated else -1,
+            allocation_yaw_degenerate=allocated and command.yaw_degenerate,
+            allocation_candidate_bus_V=command.candidate_bus_V if allocated else 0.,
+            allocation_candidate_current_A=command.candidate_current_A if allocated else np.zeros(4),
+            recovering=view.recovery_active,
+            desired_thrust_axis_world=np.zeros(3) if view.desired_axis_W is None else view.desired_axis_W,
+            priority_integrals_m_s=[*view.current.priority.xy_integral, view.current.priority.height_integral],
+        )
     wet = view.wet_diagnostics
     if wet is not None:
         command = view.control_command

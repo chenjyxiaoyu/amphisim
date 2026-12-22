@@ -8,7 +8,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
-from amphisim.results.schema import FIELDS, WET_FIELDS, WAVE_FIELDS
+from amphisim.results.schema import FIELDS, WET_FIELDS, WAVE_FIELDS, CONTROL_FIELDS
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -31,6 +31,8 @@ def read_history(path: Path, meta: dict) -> Mapping[str, np.ndarray]:
         raise ValueError("invalid first sample step")
     wet = meta["archive_kind"] != "dry_hover_core_v1"
     fields = {"still_water_v1": WET_FIELDS, "wave_crossing_v1": WAVE_FIELDS}.get(meta["archive_kind"], FIELDS)
+    if "observation_time_s" in meta.get("manifest", {}).get("history", {}).get("fields", {}):
+        fields = {**fields, **CONTROL_FIELDS}
     count = runtime["intervals"] + 1 - first
     term_ids = meta["manifest"]["history"]["term_ids"]
     history_meta = meta["manifest"]["history"]
