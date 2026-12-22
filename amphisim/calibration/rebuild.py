@@ -72,14 +72,15 @@ def verify_cache(directory,spec):
     report = json.loads((directory/"publication.json").read_text())
     path = directory/"table.npz"
     evidence = directory/"station_residuals.npz"
-    if (report["id"] != TABLE_ID or report["spec_sha256"] != fingerprint(spec)
+    if (report["id"] != TABLE_ID or report.get("status") != "published" or report.get("spec") != spec
+        or report["spec_sha256"] != fingerprint(spec)
         or sha256(path.read_bytes()).hexdigest()!=report["table_sha256"]
         or sha256(evidence.read_bytes()).hexdigest()!=report["residual_sha256"]):
         raise ValueError("rebuilt table provenance mismatch")
     with np.load(path) as data, np.load(evidence) as validation:
         table = StaticTable(data["rpm"],data["thrust"],data["torque"])
         residuals = validation["residuals"]
-        if (not np.array_equal(validation["rpm"],table.rpm_grid) or
+        if (table.rpm_grid[-1] != 40000 or not np.array_equal(validation["rpm"],table.rpm_grid) or
             residuals.shape!=(2,len(table.rpm_grid),spec["stations"],2) or not np.isfinite(residuals).all()
             or abs(residuals).sum(axis=-1).max()>=spec["tolerance"]):
             raise ValueError("invalid station residual evidence")
@@ -141,6 +142,8 @@ def rebuild(root, output, *, geometry_csv=None, iterations=None):
                              "same_grid_max_abs_difference":np.max(abs(base-old),axis=1).tolist()}
     failed = list(failures(spec,grid,res,induced))
     report["same_grid_failures"] = failed
+    report["same_grid_max_station_residual"] = dict(zip(MEDIA,abs(res).sum(axis=-1).max(axis=(1,2)).tolist()))
+    report["fixed_table"]["comparison_valid_as_converged_solution"] = not failed
     np.savez_compressed(output/"original_grid_diagnostics.npz",rpm=grid,loads=base,residuals=res,induced=induced)
     grid = np.unique(np.r_[grid,np.arange(0,501,10)])
     for iteration in range(12):
