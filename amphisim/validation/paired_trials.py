@@ -232,6 +232,12 @@ def _run_stages(inputs,output,workers,convergence):
                                   for p in files]).encode()).hexdigest()
     code = Path(__file__).resolve().parents[1]
     identity = sha256((identity+"".join(sha256(p.read_bytes()).hexdigest() for p in sorted(code.rglob("*.py")))).encode()).hexdigest()
+    header = {"model_and_inputs_sha256":identity,"factors":json_ready(FACTORS),
+              "convergence_sha256":sha256((convergence/"convergence.json").read_bytes()).hexdigest()}
+    header_path = output/"design.json"
+    if header_path.exists() and json.loads(header_path.read_text()) != header:
+        raise ValueError("sensitivity study identity differs from the committed design")
+    write(header_path,header)
     write(output/"open_loop.json",open_loop(inputs))
     by_factor, ledger, comparisons = {}, [], {}
     with ProcessPoolExecutor(max_workers=workers,max_tasks_per_child=1) as pool:
