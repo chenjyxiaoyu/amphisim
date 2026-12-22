@@ -11,26 +11,12 @@ from zipfile import BadZipFile
 
 import numpy as np
 
-from amphisim.calibration.build_tables import load_reference_calibration
+from amphisim.calibration.build_tables import (
+    TABLE_ID, MEDIA, fingerprint, specification, load_reference_calibration, verify_cache,
+)
 from amphisim.propeller.bemt import Blade, solve
-from amphisim.propeller.model import PropellerMap, PropellerParams
+from amphisim.propeller.model import PropellerParams
 from amphisim.propeller.static_map import StaticTable
-
-
-TABLE_ID = "bemt_residual_v1"
-VERSION = "bounded_newton_station_v1"
-MEDIA = ("air","water")
-
-
-def fingerprint(payload):
-    return sha256(json.dumps(payload,sort_keys=True,allow_nan=False).encode()).hexdigest()
-
-
-def specification(prop, env):
-    return {"algorithm":VERSION,"polar":"static_low_order_v1","precision":"float64","geometry":prop["params"],
-            "iterations":prop["bemt"]["iterations"],"tolerance":prop["bemt"]["tolerance"],
-            "stations":prop["bemt"]["stations"],"grid_strategy":"401_then_low_and_adaptive_quarters_v1",
-            "fluids":{m:[env[m+"_density_kg_m3"],env[m+"_viscosity_Pas"]] for m in MEDIA}}
 
 
 def solve_nodes(spec, rpm):
@@ -66,39 +52,6 @@ def failures(spec,rpm,residuals,induced):
                "a_mps":float(a),"w_mps":float(w),"a_bounds_mps":[1e-4*speed*blade.radius,speed*blade.r[j]],
                "w_bounds_mps":[0.,upper],"reason":"swirl_upper_bound" if np.isclose(w,upper)
                else "station_residual_exceeds_tolerance"}
-
-
-def verify_cache(directory,spec):
-    report = json.loads((directory/"publication.json").read_text())
-    path = directory/"table.npz"
-    evidence = directory/"station_residuals.npz"
-    if (report["id"] != TABLE_ID or report.get("status") != "published" or report.get("spec") != spec
-        or report["spec_sha256"] != fingerprint(spec)
-        or sha256(path.read_bytes()).hexdigest()!=report["table_sha256"]
-        or sha256(evidence.read_bytes()).hexdigest()!=report["residual_sha256"]):
-        raise ValueError("rebuilt table provenance mismatch")
-    with np.load(path) as data, np.load(evidence) as validation:
-        table = StaticTable(data["rpm"],data["thrust"],data["torque"])
-        residuals = validation["residuals"]
-        if (table.rpm_grid[-1] != 40000 or not np.array_equal(validation["rpm"],table.rpm_grid) or
-            residuals.shape!=(2,len(table.rpm_grid),spec["stations"],2) or not np.isfinite(residuals).all()
-            or abs(residuals).sum(axis=-1).max()>=spec["tolerance"]):
-            raise ValueError("invalid station residual evidence")
-    return table,report
-
-
-def load_rebuilt(root, prop, env):
-    spec = specification(prop,env)
-    try:
-        table, report = verify_cache(root/"configs/calibrations"/TABLE_ID,spec)
-    except (OSError, KeyError, EOFError, BadZipFile) as error:
-        raise ValueError(f"cannot load verified {TABLE_ID} table: {error}") from error
-    source = {"id":TABLE_ID,"sha256":report["table_sha256"],"source_kind":"bemt_theory",
-              "residual_report":report["residual_sha256"],"grid_rpm":table.rpm_grid[[0,-1]].tolist(),
-              "count":len(table.rpm_grid),"step_rpm":None,"measured_rpm":{"air":None,"water":None},
-              "propeller_id":prop["id"],"fluids":spec["fluids"]}
-    return PropellerMap(PropellerParams(**prop["params"]),table,*[spec["fluids"][m][0] for m in MEDIA],
-                        source["sha256"]),source
 
 
 def interpolated_errors(grid, columns, speeds, direct):

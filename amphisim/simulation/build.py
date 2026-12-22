@@ -14,7 +14,7 @@ import numpy as np
 
 from amphisim.backends.numpy_backend import solve
 from amphisim.calibration.build_tables import (
-    load_exit_calibration, load_near_water_calibration, load_reference_calibration,
+    load_exit_calibration, load_near_water_calibration, load_reference_calibration, load_rebuilt,
 )
 from amphisim.configuration import ResolvedConfig
 from amphisim.control.allocation import PriorityAllocation, x_pid_mixer
@@ -351,10 +351,7 @@ def prepare(
     static_capability = ("static_map", snapshot["effective_models"]["static_map"])
     if registry[static_capability] is PropellerMap.lookup:
         try:
-            loader = load_reference_calibration
-            if static_capability[1] == "bemt_residual_v1":
-                from amphisim.calibration.rebuild import load_rebuilt
-                loader = load_rebuilt
+            loader = load_rebuilt if static_capability[1] == "bemt_residual_v1" else load_reference_calibration
             propeller_map, table_source = loader(
                 config.resource_root, snapshot["propulsion"]["propeller"], snapshot["environment"],
             )
