@@ -56,3 +56,29 @@ class ResidualTest(unittest.TestCase):
             table.write_bytes(table.read_bytes()+b"corrupt")
             with self.assertRaisesRegex(ValueError,"provenance"):
                 verify_cache(path,self.spec)
+
+    def test_water_root_station_at_120_rpm_under_the_prescribed_swirl_bound(self):
+        from amphisim.propeller.bemt import polar
+
+        params = PropellerParams(**self.prop["params"])
+        blade = Blade.from_params(params)
+        r, chord = blade.r[0], blade.chord[0]
+        rho, mu = self.spec["fluids"]["water"]
+        omega = 120 * np.pi / 30
+        swirl = np.linspace(0, .5, 513)[:, None]
+        axial = np.linspace(1e-4 * blade.radius / r, 1, 1025)[None, :]
+        inflow = np.arctan2(axial, 1 - swirl)
+        speed_ratio = np.hypot(axial, 1 - swirl)
+        cl, cd = polar(blade.beta[0] - inflow, rho * omega * r * speed_ratio * chord / mu)
+        distance = min(r - blade.root, blade.radius - r)
+        loss = np.maximum(2 / np.pi * np.arccos(np.exp(
+            -params.B * distance / (2 * r * np.sin(np.maximum(inflow, 1e-4))))), .02)**.75
+        coefficient = params.B * chord / (8 * np.pi * r) * speed_ratio**2
+        rt = coefficient * (cl * np.cos(inflow) - cd * np.sin(inflow)) - loss * axial**2
+        rq = coefficient * (cl * np.sin(inflow) + cd * np.cos(inflow)) - loss * axial * swirl
+        rows, cols = np.nonzero(rt[:, :-1] * rt[:, 1:] <= 0)
+        np.testing.assert_array_equal(rows, np.arange(len(swirl)))
+        fraction = rt[rows, cols] / (rt[rows, cols] - rt[rows, cols+1])
+        torque_on_thrust_root = rq[rows, cols] + fraction * (rq[rows, cols+1] - rq[rows, cols])
+        self.assertEqual(torque_on_thrust_root.argmin(), len(swirl)-1)
+        self.assertGreater(torque_on_thrust_root.min(), .016)
