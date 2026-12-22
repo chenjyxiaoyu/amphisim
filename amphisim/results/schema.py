@@ -116,9 +116,10 @@ CONTROL_FIELDS = MappingProxyType({
 })
 
 
-def fields_for(row):
-    if "wake_frame_step" in row:
-        fields = WAVE_FIELDS
-    else:
-        fields = WET_FIELDS if "regime" in row else FIELDS
+def fields_for(row, *, archive_kind=None):
+    if archive_kind is None:
+        archive_kind = ("wave_crossing_v1" if "wake_frame_step" in row else
+                        "still_water_v1" if "regime" in row else "dry_hover_core_v1")
+    fields = {"wave_crossing_v1": WAVE_FIELDS, "still_water_v1": WET_FIELDS,
+              "dry_hover_core_v1": FIELDS}[archive_kind]
     return {**fields, **CONTROL_FIELDS} if "observation_time_s" in row else fields

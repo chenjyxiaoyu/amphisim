@@ -17,59 +17,10 @@ from amphisim.results.six_dof import (
     ArchiveCancelled, json_ready, reserve_output_dir, write_archive, write_incomplete,
 )
 from amphisim.simulation.build import prepare
-from amphisim.simulation.checkpoint import Checkpoint, restore
-from amphisim.simulation.state import MediumState, RunState
+from amphisim.simulation.checkpoint import checkpoint_snapshot, load_checkpoint, restore
 from amphisim.results.wake import WakeRecorder
-from amphisim.environment.wake_grid import WakeFrame
-from amphisim.core.types import BodyState
-from amphisim.control.attitude_priority import PriorityState
-from amphisim.control.observations import Measurement, Observation, SensorState
-from amphisim.propeller.transition import DirectionState
 from amphisim.simulation.run import simulate
 from amphisim.visualization.plots import render_hover
-
-
-def checkpoint_snapshot(checkpoint: Checkpoint) -> dict:
-    return {"schema_version": 1, "model_digest": checkpoint.model_digest,
-            "state": json_ready(asdict(checkpoint.state))}
-
-
-def load_checkpoint(path: str | Path) -> Checkpoint:
-    """Read a JSON restart without evaluating any model or loading executable objects."""
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        if data["schema_version"] != 1:
-            raise ValueError("unsupported checkpoint version")
-        state = data["state"]
-        state["body"] = BodyState(**state["body"])
-        state["directions"] = tuple(DirectionState(
-            **{**item, "samples": tuple(map(tuple, item["samples"])),
-               "deep_samples": tuple(map(tuple, item["deep_samples"]))},
-        ) for item in state["directions"])
-        medium = state.get("medium")
-        if medium is not None:
-            if medium["frame"] is not None:
-                medium["frame"] = WakeFrame(**medium["frame"])
-            state["medium"] = MediumState(**medium)
-        priority = state.get("priority")
-        if priority is not None:
-            priority["xy_integral"] = tuple(priority["xy_integral"])
-            state["priority"] = PriorityState(**priority)
-        sensor = state.get("sensor")
-        if sensor is not None:
-            def measurement(item):
-                observed = item["observation"]
-                observation = Observation.from_measurement(BodyState(**observed["body"]), observed["shaft_speed_radps"])
-                return Measurement(item["time_s"], observation, tuple(item["wet_switch"]))
-            state["sensor"] = SensorState(
-                None if sensor["available"] is None else measurement(sensor["available"]),
-                tuple(map(measurement, sensor["pending"])),
-                None if sensor["detection"] is None else tuple(sensor["detection"]),
-            )
-        checkpoint = Checkpoint(data["model_digest"], RunState(**state))
-        return checkpoint
-    except (KeyError, TypeError, ValueError) as error:
-        raise ValueError(f"invalid checkpoint: {error}") from error
 
 
 def _metadata(model, result) -> dict:

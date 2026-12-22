@@ -122,7 +122,7 @@ class PriorityCommandMap:
             if np.any(voltage > bus):
                 return None
             feedback = self.speed_feedback * k * (rpm * (tau / 60) - speed) / gain
-            duty = np.where(target > 0, np.clip((voltage + feedback) / (bus if self.loaded_feedforward else voc), 0., 1.), 0.)
+            duty = np.where(target > 0, (voltage + feedback) / (bus if self.loaded_feedforward else voc), 0.)
             return rpm, q, duty, bus, current
 
         requested = np.r_[demand.thrust_N, demand.moment_B]
@@ -140,13 +140,13 @@ class PriorityCommandMap:
                         break
                 if solution is not None:
                     break
-        if solution is None:
+        if solution is None or (not limits.any() and requested.any()):
             target = np.zeros(4)
             solution = (target, target, target, voc, target)
             stage = 4
         rpm, q, duty, bus, current = solution
         achieved = self.allocation.wrench(target, q)
-        mixed = self.allocation.wrench(target, yaw_slope * target)
-        limited = np.full(4, stage > 0 or not np.allclose(mixed, requested, atol=1e-7, rtol=0))
-        return AirCommand(constant_array(duty), target, rpm, limited, requested, achieved, limits,
+        limited = ((duty < 0.) | (duty > 1.) |
+                   (stage > 0 or not np.allclose(achieved, requested, atol=1e-7, rtol=0)))
+        return AirCommand(constant_array(np.clip(duty, 0., 1.)), target, rpm, limited, requested, achieved, limits,
                           stage, degenerate, bus, current)

@@ -117,6 +117,7 @@ def _prescribed(root, overrides, *, scenario="coupled_exit", rpm=1900., replay_s
         rows.append(dict(
             thrust=view.propeller.T_N, torque=view.propeller.Q_Nm,
             shaft_acceleration=(view.electrical.shaft.omega_next_radps-speed)/DT,
+            disk_wet_fraction=view.wet_diagnostics.disk.wet_fraction,
             film_mass=data.film.mass_kg, used=view.propeller.used, target=view.propeller.target,
             next_weight=view.propeller.next_weight, detection=data.detection, local=data.local,
             vortex=view.current.medium.vortex_depth, next_vortex=state.medium.vortex_depth,

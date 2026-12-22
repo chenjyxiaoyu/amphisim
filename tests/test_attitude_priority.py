@@ -70,3 +70,36 @@ class PriorityAllocationTests(unittest.TestCase):
         self.assertAlmostEqual(bus * (electrical.open_circuit_V - bus),
                                electrical.battery_resistance * ((required / electrical.esc_gain) @ current),
                                places=12)
+
+    def test_bus_fallback_stages_and_infeasible_request(self):
+        from dataclasses import replace
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from amphisim.configuration import ScenarioResolver
+        from amphisim.simulation.build import prepare
+
+        root = Path(__file__).resolve().parents[1]
+        model = prepare(ScenarioResolver(root).resolve("travel_exit"), root)
+        converter = replace(model.priority_command,
+                            rpm_grid=np.array([0., 100., 18285.]),
+                            thrust_rows=np.array([[0., .005, 1.], [0., 1., 2.]]),
+                            torque_rows=np.array([[0., 0., 0.], [0., .25, 1.]]))
+        speed = np.full(4, 100 * np.pi / 30)
+        def compute(thrust, moment, water):
+            request = SimpleNamespace(thrust_N=thrust, moment_B=np.array(moment))
+            return converter.compute(request, speed, np.repeat(np.array(water)[:, None], 2, axis=1))
+        yaw = compute(2.73054, [.02945, .12053, .10530], [1, 0, 0, 1])
+        self.assertEqual(yaw.allocation_stage, 1)
+        np.testing.assert_allclose(yaw.achieved_wrench, [2.73054, .02945, .12053, 0.], atol=2e-12)
+        roll_pitch = compute(2., [0., -1., 0.], [1, 1, 1, 0])
+        self.assertEqual(roll_pitch.allocation_stage, 3)
+        self.assertAlmostEqual(roll_pitch.achieved_wrench[2], -.25)
+        bounded = replace(converter.electrical, limit_current=np.zeros(4))
+        converter = replace(converter, electrical=bounded)
+        infeasible = compute(2., [0., -1., 0.], [1, 1, 1, 0])
+        self.assertEqual(infeasible.allocation_stage, 4)
+        np.testing.assert_array_equal(infeasible.duty, np.zeros(4))
+        equal, degenerate = converter.allocation.mix(2., np.zeros(3), np.ones(4), np.zeros(4))
+        self.assertTrue(degenerate)
+        np.testing.assert_array_equal(equal, np.full(4, .5))

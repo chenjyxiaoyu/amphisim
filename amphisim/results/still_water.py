@@ -68,12 +68,14 @@ def assess_still(history, manifest):
         vz = history["velocity_world_mps"][:, 2]
         q = history["quaternion_wxyz"]
         tilt = np.arccos(np.clip(1 - 2 * np.sum(q[:, 1:3]**2, axis=1), -1, 1))
-        def stable(clearances, differences, speed, angle):
-            good = ((clearances > 0).all(axis=-1) & (abs(differences[..., 2]) <= 0.05)
-                    & (abs(speed) <= 0.10) & (angle <= radians(10)))
+        def stability_masks(clearances, differences, speed, angle):
+            masks = {"target_side": (clearances > 0).all(axis=-1),
+                     "vertical_error": abs(differences[..., 2]) <= .05,
+                     "vertical_speed": abs(speed) <= .10,
+                     "tilt": angle <= radians(10)}
             if scenario["horizontal_position_hold"]:
-                good &= np.linalg.norm(differences[..., :2], axis=-1) <= 0.10
-            return good
+                masks["horizontal_error"] = np.linalg.norm(differences[..., :2], axis=-1) <= .10
+            return masks
 
         finish = reference["reference_start_s"] + (0. if reference["reference_mode"] == "step" else reference["reference_duration_s"])
         start = t[-1] - 1
@@ -85,18 +87,10 @@ def assess_still(history, manifest):
                 ratio = (start - t[k - 1]) / (t[k] - t[k - 1])
                 at_start = [value[k-1] + ratio * (value[k] - value[k-1])
                             for value in (clearance, error, vz, tilt)]
-            passed = bool(stable(*at_start) and stable(clearance[k:], error[k:], vz[k:], tilt[k:]).all())
-            stability = "passed" if passed else "failed"
-            c0, e0, v0, a0 = at_start
-            criteria = {
-                "target_side": bool((c0 > 0).all() and (clearance[k:] > 0).all()),
-                "vertical_error": bool(abs(e0[2]) <= .05 and (abs(error[k:, 2]) <= .05).all()),
-                "vertical_speed": bool(abs(v0) <= .10 and (abs(vz[k:]) <= .10).all()),
-                "tilt": bool(a0 <= radians(10) and (tilt[k:] <= radians(10)).all()),
-            }
-            if scenario["horizontal_position_hold"]:
-                criteria["horizontal_error"] = bool(np.linalg.norm(e0[:2]) <= .10
-                                                    and (np.linalg.norm(error[k:, :2], axis=1) <= .10).all())
+            initial = stability_masks(*at_start)
+            window = stability_masks(clearance[k:], error[k:], vz[k:], tilt[k:])
+            criteria = {key: bool(initial[key] and window[key].all()) for key in initial}
+            stability = "passed" if all(criteria.values()) else "failed"
             metrics["stability_criteria"] = criteria
             metrics["stability_window_start_s"] = float(start)
             metrics["stability_max_vertical_error_m"] = float(max(abs(at_start[1][2]), abs(error[k:, 2]).max()))
@@ -108,7 +102,8 @@ def assess_still(history, manifest):
         last_event = max((e["time_s"] for batch in crossings["local"].values() for e in batch), default=None)
         recovered = None
         if last_event is not None:
-            tail_good = np.logical_and.accumulate(stable(clearance, error, vz, tilt)[::-1])[::-1]
+            all_good = np.logical_and.reduce(tuple(stability_masks(clearance, error, vz, tilt).values()))
+            tail_good = np.logical_and.accumulate(all_good[::-1])[::-1]
             candidates = t[tail_good & (t >= last_event)]
             if candidates.size:
                 recovered = float(candidates[0] - last_event)

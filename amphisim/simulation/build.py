@@ -62,7 +62,6 @@ _IMPLEMENTATIONS: Mapping[Capability, Implementation] = MappingProxyType({
     ("allocation", "bus_checked"): PriorityAllocation.from_geometry,
     ("horizontal_position_hold", True): AttitudePriority.request,
     ("observation_mode", "limited"): LimitedSensor.sample,
-    ("recording.level", "full"): dict,
     ("reference_mode", "smooth"): SmoothReference,
     **{("reference_mode", mode): LinearReference for mode in ("ramp", "inclined", "step")},
     ("allocation", "air_pid_bounded"): x_pid_mixer,
@@ -173,7 +172,7 @@ def _requested(snapshot: dict, *, fixed_duty: bool = False) -> tuple[Capability,
         result = [(key, value) for key, value in result if key not in overridden]
         result.extend((("reference_mode", "hover_constant"), ("control_mode", "air_pid"),
                        ("allocation", "air_pid_bounded")))
-    if scenario["crossing"] != "hover" and scenario["recording"]["level"] == "full":
+    if ("recording.level", "full") in result:
         result.remove(("recording.level", "full"))
     if fixed_duty:
         if not dry and scenario["crossing"] == "hover":
@@ -234,9 +233,10 @@ class PreparedModel:
     heave: bool = False
     wet_detection_alpha: float = 0.0
     model_digest: str | None = None
-    priority: AttitudePriority | None = None
+    priority: Callable | None = None
     priority_command: PriorityCommandMap | None = None
     sensor: LimitedSensor | None = None
+    uses_exit_weights: bool = False
 
     def manifest(self) -> dict:
         result = self._config.snapshot()
@@ -270,13 +270,14 @@ class PreparedModel:
             "body_and_shaft": "ideal_committed_state" if self.sensor is None else "simulated_timestamped_sensor",
             "medium": "filtered_detection_surface_hub_clearance" if self.sensor is None else "filtered_simulated_wet_switch",
             "command_weights": (
-                "ideal_exiting_rotor_weights" if self.priority is not None and self.sensor is None
-                and result["scenario"]["control_mode"] == "attitude_priority" and result["scenario"]["crossing"] == "exit"
+                "ideal_exiting_rotor_weights" if self.uses_exit_weights
                 else "pure_medium_by_detection"
             ),
             "control_hydrostatics": "calm_estimate" if self.priority is not None or self.sensor is not None
                 else "current_distributed_buoyancy",
         }
+        if self.sensor is not None:
+            result["observations"]["sensor_timing"] = self.sensor.settings(self.clock.dt_s)
         return result
 
 
@@ -411,7 +412,7 @@ def prepare(
             )
             pid = partial(registry[("control_mode", mode)], controller)
         else:
-            priority = AttitudePriority(
+            law = AttitudePriority(
                 dry_body.mass_kg, dry_body.gravity_mps2, dry_body.inertia_B, vertical, gains["integral_limit_m_s"],
                 tuple(attitude["priority_xy_pid"]), attitude["priority_xy_integral_limit_m_s"],
                 attitude["priority_tilt_rad"], tuple(attitude["priority_attitude_kp"]),
@@ -419,6 +420,7 @@ def prepare(
                 attitude["recovery_exit_rad"], attitude["recovery_exit_rate_radps"],
                 attitude["engage_s"], hold,
             )
+            priority = partial(registry[("control_mode", mode)], law)
             allocator = registry[("allocation", "bus_checked")](geometry, shaft_layout)
             priority_command = PriorityCommandMap(table.rpm_grid, table.thrust_N, table.torque_Nm,
                                                  electrical, allocator, attitude["speed_feedback"], scenario["crossing"] == "hover")
@@ -523,6 +525,7 @@ def prepare(
         partial(pulse_term, start_s=scenario["pulse_start_s"], duration_s=scenario["pulse_duration_s"],
                 moment_xy_B=(scenario["pulse_roll_Nm"], scenario["pulse_pitch_Nm"])),
         still, heave, -expm1(-clock.dt_s / scenario["control"]["wet_detection_tau_s"]) if wet or sensor is not None else 0.0, digest, priority, priority_command, sensor,
+        mode == "attitude_priority" and sensor is None and scenario["crossing"] == "exit",
     )
 
 

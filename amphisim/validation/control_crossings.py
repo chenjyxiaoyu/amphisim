@@ -14,7 +14,7 @@ from amphisim.simulation.build import prepare
 from amphisim.simulation.initialize import initialize
 from amphisim.simulation.run import simulate
 from amphisim.simulation.step import Workspace, step
-from amphisim.six_dof import checkpoint_snapshot
+from amphisim.simulation.checkpoint import checkpoint_snapshot
 from amphisim.validation.wave_crossings import _prescribed
 
 
@@ -152,7 +152,8 @@ def _travel(root):
         np.testing.assert_allclose(actual, independently, atol=2e-15, rtol=0)
     return {"physical_dt_s": model.clock.dt_s, "fixture_rpm": 1900., "sample_count": len(both["thrust"]),
             "phase_error_m_within": 2e-15, "wake_mode": model.wet_step.water.wake,
-            "peak_wetting_weight_change": float(np.ptp(both["used"], axis=0).max()),
+            "peak_disk_wet_fraction_change": float(np.ptp(both["disk_wet_fraction"], axis=0).max()),
+            "peak_water_weight_change": float(np.ptp(both["used"], axis=0).max()),
             "peak_film_mass_kg": float(both["film_mass"].max()),
             "peak_torque_channel_difference_Nm": float(abs(torque["torque"] - without["torque"]).max()),
             "peak_inertia_channel_shaft_acceleration_difference_radps2":
@@ -180,6 +181,25 @@ def _near(root):
     return scan
 
 
+def _archive_summary(archive):
+    history, config = archive.history, archive.config["resolved_config"]
+    result = {"samples": len(history["t"]), "checks": archive.assessment["checks"],
+              "metrics": archive.assessment["metrics"], "crossings": archive.assessment["crossings"]}
+    cap = config["propulsion"]["motor"]["params"]["current_limit_A"]
+    dt = archive.config["runtime"]["dt_s"]
+    result["current_limit_active_s"] = float((history["I"][:-1] >= cap - 1e-9).any(axis=1).sum() * dt)
+    if "desired_thrust_axis_world" in history:
+        z = history["desired_thrust_axis_world"][history["control_updated"], 2]
+        limit = config["controller"]["priority_tilt_rad"]
+        tilt = np.arccos(np.clip(z, -1., 1.))
+        assert (tilt <= limit + 1e-10).all()
+        result.update(peak_requested_tilt_deg=float(np.rad2deg(tilt.max())),
+                      requested_tilt_limit_deg=float(np.rad2deg(limit)),
+                      initial_command_wrench=history["requested_wrench"][0].tolist(),
+                      initial_allocated_wrench=history["allocated_wrench"][0].tolist())
+    return result
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("archive_root", type=Path)
@@ -188,7 +208,12 @@ def main():
     root = Path(__file__).resolve().parents[2]
     options.output.mkdir(parents=True, exist_ok=True)
     baseline = open_archive(options.archive_root / SCENARIO)
-    summary = {"near_water_fixed_state": _near(root), "travel_prescribed": _travel(root),
+    scenarios = ("attitude_priority_hover", "near_water_hover", "near-off", "attitude_priority_inverted",
+                 "attitude_priority_inclined_exit", "inclined-no-hold", "travel_exit", SCENARIO)
+    archives = {name: baseline if name == SCENARIO else open_archive(options.archive_root / name)
+                for name in scenarios}
+    summary = {"closed_loop": {name: _archive_summary(archive) for name, archive in archives.items()},
+               "near_water_fixed_state": _near(root), "travel_prescribed": _travel(root),
                "coupled_replays": _replays(root, baseline, options.output)}
     (options.output / "report.json").write_text(json.dumps(summary, indent=2, allow_nan=False), encoding="utf-8")
 

@@ -165,11 +165,10 @@ def step(
                 buoyancy_N, added_mass = float(buoyancy.force_W[:, 2].sum()), extra_mass
         period = model.clock.control_period_s
         if model.priority is not None:
-            scenario = model.configuration["scenario"]
-            if wet and model.sensor is None and scenario["control_mode"] == "attitude_priority" and scenario["crossing"] == "exit":
+            if model.uses_exit_weights:
                 exiting = np.array([item.regime == "exiting" for item in wet_loads.directions])
                 weights[exiting] = propeller.used[exiting]
-            demand = model.priority.request(observation, reference, priority_state, period,
+            demand = model.priority(observation, reference, priority_state, period,
                                              buoyancy_N=buoyancy_N, added_mass_kg=added_mass)
             control_command = model.priority_command.compute(demand, observation.shaft_speed_radps, weights)
             priority_state = demand.feedback(float(control_command.thrust_N.sum()))

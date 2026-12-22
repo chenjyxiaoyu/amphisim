@@ -1,4 +1,4 @@
-"""Observation channels for deterministic ideal-air operation."""
+"""Ideal observations and timestamped limited sensor samples."""
 
 from dataclasses import dataclass
 
@@ -56,6 +56,12 @@ class LimitedSensor:
             or (self.period_s is not None and self.period_s <= 0)
             or (self.max_age_s is not None and self.max_age_s <= 0)):
             raise ValueError("invalid limited sensor timing or noise")
+
+    def settings(self, dt):
+        period = dt if self.period_s is None else self.period_s
+        expiry = self.delay_s + 2 * period if self.max_age_s is None else self.max_age_s
+        return {"period_s": period, "delay_s": self.delay_s, "max_age_s": expiry,
+                "noise_std": self.noise_std, "bias": self.bias, "seed": self.seed}
 
     def sample(self, state, step, dt, body, shaft_speed, wet_switch, alpha):
         time = step * dt
