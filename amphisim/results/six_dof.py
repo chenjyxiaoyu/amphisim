@@ -113,7 +113,7 @@ def write_archive(
             for name, value in assessment["metrics"].items():
                 channel = ("rotors" if name == "peak_current_A" else
                            "bus" if name == "peak_bus_residual_V" else "body")
-                output.writerow((name, name.rsplit("_", 1)[-1], value, channel))
+                output.writerow((name, "1" if name.endswith("_fraction") else name.rsplit("_", 1)[-1], value, channel))
         if render is not None:
             render(staging, history, config)
         if cancelled():

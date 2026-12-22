@@ -7,6 +7,7 @@ def assess(history, manifest: dict) -> dict:
     """Evaluate numeric health, trim, and trajectory limits without re-running physics."""
     checks = {}
     failures = []
+    evidence = {"evidence_level": "numerical_dry_hover", "warnings": []}
     metrics = {}
     runtime = manifest["runtime"]
     dt = runtime["dt_s"]
@@ -27,7 +28,7 @@ def assess(history, manifest: dict) -> dict:
         if failure is not None:
             failures[0] = {"check": "run_complete", **failure}
         return {"passed": False, "checks": checks, "crossings": {}, "metrics": metrics,
-                "first_failure": failures[0], "rules_version": "dry_hover_v1"}
+                "first_failure": failures[0], "rules_version": "dry_hover_v1", **evidence}
 
     count = len(history["t"])
     rule("sample_count", count == runtime["intervals"] + 1, "t")
@@ -68,6 +69,7 @@ def assess(history, manifest: dict) -> dict:
         metrics.update(horizontal_drift_m=float(horizontal.max()),
                        max_height_error_m=float(height_error.max()),
                        peak_current_A=float(history["I"].max()),
+                       rpm_clipped_fraction=float(history["rpm_clipped"].mean()),
                        peak_bus_residual_V=float(abs(history["bus_residual_V"]).max()),
                        peak_tilt_rad=float(tilt.max()),
                        peak_tilt_time_s=float(history["t"][tilt.argmax()]), assessed_samples=count)
@@ -79,4 +81,4 @@ def assess(history, manifest: dict) -> dict:
     ), "trim")
     return {"passed": all(checks.values()), "checks": checks, "crossings": {}, "metrics": metrics,
             "first_failure": min(failures, key=lambda item: item["step"]) if failures else None,
-            "rules_version": "dry_hover_v1"}
+            "rules_version": "dry_hover_v1", **evidence}
