@@ -56,6 +56,7 @@ _IMPLEMENTATIONS: Mapping[Capability, Implementation] = MappingProxyType({
     ("rigid_body", "numpy"): solve,
     ("powertrain", "shared_bus"): solve_shared_bus,
     ("static_map", "tabulated"): PropellerMap.lookup,
+    ("static_map", "bemt_residual_v1"): PropellerMap.lookup,
     ("trim", "air_symmetric"): trim_air,
     ("control_mode", "fixed_duty"): hold_duty,
     ("control_mode", "air_pid"): AirPID.compute,
@@ -165,7 +166,7 @@ def _requested(snapshot: dict, *, fixed_duty: bool = False) -> tuple[Capability,
             for key in ("ventilation", "cavitation"):
                 if transition[key] != "off":
                     result.append((f"transition.{key}", transition[key]))
-    dry = trim == "air_symmetric" and models["static_map"] == "tabulated" and not any(
+    dry = trim == "air_symmetric" and models["static_map"] in ("tabulated","bemt_residual_v1") and not any(
         key in {"water_surface.mode", "blade_film_inertia", "blade_film_torque"} for key, _ in result
     )
     if (not fixed_duty and dry and scenario["control_mode"] == "pid"
@@ -350,7 +351,11 @@ def prepare(
     static_capability = ("static_map", snapshot["effective_models"]["static_map"])
     if registry[static_capability] is PropellerMap.lookup:
         try:
-            propeller_map, table_source = load_reference_calibration(
+            loader = load_reference_calibration
+            if static_capability[1] == "bemt_residual_v1":
+                from amphisim.calibration.rebuild import load_rebuilt
+                loader = load_rebuilt
+            propeller_map, table_source = loader(
                 config.resource_root, snapshot["propulsion"]["propeller"], snapshot["environment"],
             )
         except ValueError as error:

@@ -10,7 +10,7 @@ def numbers(fields):
 
 
 MODELS = {
-    "static_map": "tabulated bemt",
+    "static_map": "tabulated bemt bemt_residual_v1",
     "direction": "local task",
     "disk": "hub sectors",
     "water_rate": "continuous background",
