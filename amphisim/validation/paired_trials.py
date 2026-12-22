@@ -20,10 +20,12 @@ from amphisim.validation.convergence import event_rows, impulse
 from amphisim.validation.sensitivity import run_trial
 
 
-FACTORS = {
+DRIVE_FACTORS = {
     "kv_rpm_per_V": (.9,1.1), "winding_resistance_ohm": (.8,1.2), "no_load_current_A": (.8,1.2),
     "shaft_inertia_kg_m2": (.8,1.2), "battery_resistance_ohm": (.8,1.2), "open_circuit_voltage_V": (.9,.95),
-    "esc_gain": (.9,.95), "current_limit_A": (.9,.95), "thrust_air_N": (.9,1.1), "torque_air_Nm": (.9,1.1),
+    "esc_gain": (.9,.95), "current_limit_A": (.9,.95),
+}
+FACTORS = {**DRIVE_FACTORS, "thrust_air_N": (.9,1.1), "torque_air_Nm": (.9,1.1),
     "thrust_water_N": (.9,1.1), "torque_water_Nm": (.9,1.1),
 }
 
@@ -129,7 +131,7 @@ def differences(base, trial):
                "nominal_s":a.get(key),"trial_s":b.get(key)} for key in sorted(a.keys()|b.keys())]
     valid = all(x["status"] == "complete" for x in (base,trial))
     return {"signed_delta":metric,"events":events,"trim_failed":trial["status"]=="trim_failed",
-            "interpretable":valid or trial["status"]=="trim_failed",
+            "interpretable":base["status"]=="complete" and (valid or trial["status"]=="trim_failed"),
             "flip":(base["passed"] != trial["passed"]) if valid else None,
             "stability_flip":(base["stability"] != trial["stability"]) if valid else None}
 
@@ -168,7 +170,7 @@ def open_loop(inputs):
             "weights":[s.loads.used for s in samples],
             "T_impulse_Ns":np.trapz(thrust,t,axis=0),"Q_impulse_Nms":np.trapz(torque,t,axis=0)}
     drives = {}
-    for field, levels in [(None,(1,)),*list(FACTORS.items())[:8]]:
+    for field, levels in [(None,(1,)),*DRIVE_FACTORS.items()]:
         for scale in levels:
             request = None if field is None else dict(factor=field,multiplier=scale)
             variant = prepare(cfg,inputs,plant_trial=request)
@@ -184,6 +186,8 @@ def study(inputs, output, workers):
              inputs/"data/measurements/figure_samples.csv"]
     identity = sha256(json.dumps([(str(p.relative_to(inputs)),sha256(p.read_bytes()).hexdigest())
                                   for p in files]).encode()).hexdigest()
+    code = Path(__file__).resolve().parents[1]
+    identity = sha256((identity+"".join(sha256(p.read_bytes()).hexdigest() for p in sorted(code.rglob("*.py")))).encode()).hexdigest()
     write(output/"open_loop.json",open_loop(inputs))
     by_factor, ledger, comparisons = {}, [], {}
     with ProcessPoolExecutor(max_workers=workers,max_tasks_per_child=1) as pool:
@@ -205,7 +209,8 @@ def study(inputs, output, workers):
                         raise ValueError("paired trials have mismatched clocks or waves")
                     diff = differences(base,item)
                     if scene == "hover" and factor in ("thrust_water_N","torque_water_Nm"):
-                        if any(value not in (None,0.) for value in diff["signed_delta"].values()):
+                        if (item["status"] != "complete" or base["status"] != "complete" or item["checks"] != base["checks"]
+                            or item["events"] != base["events"] or item["metrics"] != base["metrics"]):
                             raise ValueError("water-only variant changed pure air control")
                     comparisons[item["archive"]] = diff
                     if scene in ("hover","still_exit"):
