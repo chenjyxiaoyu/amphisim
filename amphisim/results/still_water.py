@@ -8,6 +8,11 @@ import numpy as np
 from amphisim.results.crossing import detect_crossings
 
 
+def object_current_limit(resolved):
+    return resolved.get("drive_source", {}).get(
+        "object_current_limit_A", resolved["propulsion"]["motor"]["params"]["current_limit_A"])
+
+
 def assess_still(history, manifest):
     resolved = manifest["resolved_config"]
     scenario = resolved["scenario"]
@@ -25,7 +30,7 @@ def assess_still(history, manifest):
     if "height_local_m" in history and len(history["t"]):
         t = history["t"]
         n = len(t)
-        current_limit = resolved["propulsion"]["motor"]["params"]["current_limit_A"]
+        current_limit = object_current_limit(resolved)
         healthy = t == (round(t[0] / dt) + np.arange(n)) * dt
         for values in history.values():
             healthy &= np.isfinite(values).reshape(n, -1).all(axis=1)

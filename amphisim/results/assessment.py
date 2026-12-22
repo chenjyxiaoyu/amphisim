@@ -4,7 +4,7 @@ import numpy as np
 
 from amphisim.results.crossing import detect_crossings
 from amphisim.results.domains import assess_domains, unknown_domains
-from amphisim.results.still_water import assess_still
+from amphisim.results.still_water import assess_still, object_current_limit
 
 
 def assess(history, manifest: dict) -> dict:
@@ -61,7 +61,7 @@ def _assess_acceptance(history, manifest: dict) -> dict:
         rule("positive_effective_inertia", np.linalg.eigvalsh(history["effective_inertia"])[:, 0] > 0,
              "effective_inertia")
         rule("shaft_speed_in_map", (~history["rpm_clipped"] & (history["rpm"] >= 0)).all(axis=1), "rpm")
-        current_limit = manifest["resolved_config"]["propulsion"]["motor"]["params"]["current_limit_A"]
+        current_limit = object_current_limit(manifest["resolved_config"])
         rule("winding_current_in_range", ((history["I"] >= 0) & (history["I"] <= current_limit)).all(axis=1), "I")
         rule("bus_converged", history["bus_converged"] & (history["bus"] >= 0)
              & (abs(history["bus_residual_V"]) < 1e-8), "bus")
