@@ -450,6 +450,7 @@ def prepare(
     if plant_trial is not None:
         propeller_map, powertrain, table_source, trial_record = apply_trial(
             plant_trial, controller_map, powertrain, table_source)
+        trial_record["id"] = f"{scenario_id}.{trial_record['factor']}.{float(trial_record['multiplier']).hex()}"
     if fixed_duty or pid is not None or priority is not None:
         lookup = registry[static_capability]
         if lookup is PropellerMap.lookup:
@@ -540,7 +541,7 @@ def prepare(
             if priority is not None or sensor is not None:
                 inputs["control_runtime"] = "priority_control_v1"
             if trial_record is not None and trial_record["multiplier"] != 1:
-                inputs["plant"] = sources["propulsion_sides"]["plant"]
+                inputs.update(controller=nominal, plant=sources["propulsion_sides"]["plant"])
             digest = sha256(json.dumps(inputs, sort_keys=True, allow_nan=False).encode()).hexdigest()
     return PreparedModel(
         config, experiment_name, _freeze(snapshot),

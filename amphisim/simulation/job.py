@@ -86,7 +86,7 @@ def _default_path(model) -> Path:
     return path
 
 
-def execute(options, *, resource_root: Path, cancelled, progress=None, render=None, timings=None) -> tuple[int, dict]:
+def execute(options, *, resource_root: Path, cancelled, progress=None, render=None, timings=None, plant_trial=None) -> tuple[int, dict]:
     """Resolve, run and publish one CLI invocation. The callback only requests a stop."""
     start = perf_counter_ns()
     directory = None
@@ -104,7 +104,7 @@ def execute(options, *, resource_root: Path, cancelled, progress=None, render=No
         config = ScenarioResolver(resource_root).resolve(options.scenario, cli, overrides)
         summary.update(scenario=config.snapshot()["scenario_id"], case=config.snapshot()["case"])
         prepared_start = perf_counter_ns()
-        model = prepare(config, resource_root)
+        model = prepare(config, resource_root, plant_trial=plant_trial)
         if timings is not None:
             timings["resolve"] = prepared_start - start
             timings["prepare"] = perf_counter_ns() - prepared_start
