@@ -36,12 +36,15 @@ class AirCommandMap:
     esc_gain: NDArray[np.float64]
     open_circuit_V: float
     battery_resistance: float
+    loaded_feedforward: bool = True
 
-    def compute(self, requested: NDArray[np.float64]) -> AirCommand:
-        target = np.clip(requested, 0, self.max_thrust_N)
+    def compute(self, requested: NDArray[np.float64], *, inverse=None, max_thrust_N=None) -> AirCommand:
+        inverse = self.inverse if inverse is None else inverse
+        maximum = self.max_thrust_N if max_thrust_N is None else max_thrust_N
+        target = np.clip(requested, 0, maximum)
 
         def candidate(thrust):
-            rpm, torque = self.inverse(thrust)
+            rpm, torque = inverse(thrust)
             current = np.where(thrust > 0, torque / self.ke_kt + self.idle_current, 0)
             voltage = (self.ke_kt * rpm * (tau / 60) + self.resistance * current) / self.esc_gain
             discriminant = self.open_circuit_V**2 - 4 * self.battery_resistance * float(voltage @ current)
@@ -50,7 +53,7 @@ class AirCommandMap:
             bus = 0.5 * (self.open_circuit_V + sqrt(discriminant))
             if bus <= 0 or np.any(voltage > bus):
                 return None
-            return rpm, voltage / bus
+            return rpm, voltage / (bus if self.loaded_feedforward else self.open_circuit_V)
 
         adopted = target
         solution = candidate(target)

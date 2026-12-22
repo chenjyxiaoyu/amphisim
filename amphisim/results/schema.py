@@ -45,3 +45,25 @@ FIELDS = MappingProxyType({
     "acceleration_world_mps2": Field("m/s²", "body equation solution in W", (3,)),
     "solve_residual": Field("1", "normalized active body equation residual"),
 })
+
+
+WET_FIELDS = MappingProxyType({
+    **FIELDS,
+    "T": Field("N", "adopted rotor thrust at committed shaft speed", (4,)),
+    "Q": Field("N·m", "adopted rotor resistance at committed shaft speed", (4,)),
+    "height_background_m": Field("m", "hub clearance to background surface", (4,)),
+    "height_local_m": Field("m", "hub clearance to local surface", (4,)),
+    "disk_wet_fraction": Field("1", "sampled disk wetting", (4,)),
+    "disk_min_clearance_m": Field("m", "geometric disk minimum clearance", (4,)),
+    "disk_max_clearance_m": Field("m", "geometric disk maximum clearance", (4,)),
+    "wet_detection": Field("1", "filtered hub wet detection", (4,)),
+    "ref_valid": Field("1", "deep-water window confirmed", (4,), "bool"),
+    "wet_reference_rpm": Field("rpm", "available deep-water reference", (4,)),
+    "regime": Field("1", "0 dry, 1 entering, 2 submerged, 3 exiting, 4 undecided", (4,)),
+    "weight_target": Field("1", "target water weights for thrust and torque", (4, 2)),
+    "weight_used": Field("1", "adopted water weights for thrust and torque", (4, 2)),
+    "exit_fr_outside": Field("1", "exit calibration outside Froude range", (4,), "bool"),
+    "added_mass_kg": Field("kg", "scalar centered added mass in body solve"),
+    "hull_displaced_fraction": Field("1", "centered hull displaced fraction for growth"),
+    "reference_position_world_m": Field("m", "current reference position in W", (3,)),
+})

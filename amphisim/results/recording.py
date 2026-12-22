@@ -7,7 +7,7 @@ from types import MappingProxyType
 import numpy as np
 from numpy.typing import ArrayLike
 
-from amphisim.results.schema import FIELDS
+from amphisim.results.schema import FIELDS, WET_FIELDS
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -31,7 +31,7 @@ class History:
             "fields": {
                 name: {"unit": field.unit, "source": field.source, "axis": field.axis,
                        "shape": list(self.arrays[name].shape), "dtype": field.dtype}
-                for name, field in FIELDS.items()
+                for name, field in (WET_FIELDS if "regime" in self.arrays else FIELDS).items()
             },
         }
 
@@ -56,6 +56,7 @@ class Recorder:
     def write(self, index: int, row: Mapping[str, ArrayLike], term_ids: tuple[str, ...]) -> None:
         if self._closed or index != self._written or index >= self._capacity:
             raise ValueError(f"unexpected history index {index}")
+        fields = WET_FIELDS if "regime" in (self._arrays or row) else FIELDS
         if self._written:
             if term_ids != self._term_ids:
                 raise ValueError("load term IDs must be stable across history")
@@ -63,12 +64,12 @@ class Recorder:
         else:
             if len(set(term_ids)) != len(term_ids):
                 raise ValueError("load term IDs must be unique")
-            shapes = {name: field.sample_shape(len(term_ids)) for name, field in FIELDS.items()}
-        if row.keys() != FIELDS.keys():
+            shapes = {name: field.sample_shape(len(term_ids)) for name, field in fields.items()}
+        if row.keys() != fields.keys():
             raise ValueError("sample fields do not match history schema")
 
         values = {}
-        for name, field in FIELDS.items():
+        for name, field in fields.items():
             raw = np.asarray(row[name])
             if (raw.shape != shapes[name]
                 or raw.dtype.kind not in ("b" if field.dtype == "bool" else "fiu")):

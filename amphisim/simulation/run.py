@@ -12,8 +12,10 @@ from typing import Literal
 import numpy as np
 
 from amphisim.results.assessment import assess
+from amphisim.results.comparison import difference_window
 from amphisim.results.recording import History, Recorder
 from amphisim.simulation.build import PreparedModel
+from amphisim.simulation.checkpoint import Checkpoint, restore
 from amphisim.simulation.initialize import TrimReport, initialize
 from amphisim.simulation.state import RunState
 from amphisim.simulation.step import StepView, Workspace, step
@@ -38,6 +40,7 @@ class RunReport:
     peak_rss_bytes: int
     failure: RunFailure | None
     acceptance: dict | None
+    failure_window: dict | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +52,8 @@ class RunResult:
     trim: TrimReport | None
     history: History | None
     report: RunReport
+    initial_checkpoint: Checkpoint | None = None
+    checkpoint: Checkpoint | None = None
 
 
 def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
@@ -84,6 +89,7 @@ def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
         "effective_inertia": view.body_solution.effective_inertia,
         "acceleration_world_mps2": view.body_solution.acceleration_W,
         "solve_residual": view.body_solution.residual,
+        **(view.wet_diagnostics or {}),
     }, tuple(term_id for batch in terms for term_id in batch.ids)
 
 
@@ -97,13 +103,19 @@ def simulate(
     model: PreparedModel, *, progress: Callable[[int, int], None] | None = None,
     cancelled: Callable[[], bool] | None = None, record: bool = True,
     recorder_factory: Callable[[int], Recorder] = Recorder,
+    resume: Checkpoint | None = None,
+    on_checkpoint: Callable[[Checkpoint], None] | None = None,
 ) -> RunResult:
     """Run from trim through the final sample, publishing each candidate after its write."""
     if model.air_step is None:
-        raise ValueError("simulation requires prepared dry-air bindings")
+        raise ValueError("simulation requires prepared runtime bindings")
+    restored = None if resume is None else restore(model, resume)
+    if on_checkpoint is not None and model.model_digest is None:
+        raise ValueError("checkpoints require a versioned static-water model")
+    first = 0 if restored is None else restored.step
     started = perf_counter_ns()
     phase_ns = dict.fromkeys(("initialize", "record_setup", "cancel_check", "step", "record",
-                              "commit", "progress", "history", "assessment", "total"), 0)
+                              "commit", "progress", "history", "assessment", "checkpoint", "total"), 0)
 
     def timed(phase: str, action, *args, **kwargs):
         start = perf_counter_ns()
@@ -114,6 +126,7 @@ def simulate(
 
     manifest = model.manifest()
     manifest["recording_enabled"] = record
+    manifest["first_sample_step"] = first
     manifest["rotor_ids"] = list(model.geometry.rotor_ids)
     intervals = model.clock.intervals
     workspace = Workspace()
@@ -124,18 +137,24 @@ def simulate(
     last_valid = None
     failure = None
     status: Literal["complete", "cancelled", "failed"] = "complete"
-    index = 0
+    index = first
+    initial_checkpoint = None
     phase = "initialize"
     try:
-        state, trim = timed(phase, initialize, model)
+        if restored is None:
+            state, trim = timed(phase, initialize, model)
+        else:
+            state = restored
+        if model.model_digest is not None:
+            initial_checkpoint = Checkpoint(model.model_digest, state)
         if record:
             phase = "record_setup"
-            created = timed(phase, recorder_factory, intervals + 1)
+            created = timed(phase, recorder_factory, intervals - first + 1)
             if not isinstance(created, Recorder):
                 raise TypeError("recorder_factory must return a Recorder")
             recorder = created
 
-        for index in range(intervals + 1):
+        for index in range(first, intervals + 1):
             phase = "cancel_check"
             if cancelled is not None and timed(phase, cancelled):
                 status = "cancelled"
@@ -148,12 +167,21 @@ def simulate(
             if recorder is not None:
                 phase = "record"
                 row, ids = timed(phase, _sample_row, view)
-                timed(phase, recorder.write, index, row, ids)
+                timed(phase, recorder.write, index - first, row, ids)
+                if index == first and model.wet_step is not None:
+                    manifest["load_terms"] = [
+                        {"id": name, "component": component, "version": version}
+                        for batch in view.loads.terms
+                        for name, component, version in zip(batch.ids, batch.components, batch.versions, strict=True)
+                    ]
 
             commit_started = perf_counter_ns()
             state = candidate
             last_valid = index
             phase_ns["commit"] += perf_counter_ns() - commit_started
+            if advances and on_checkpoint is not None:
+                phase = "checkpoint"
+                timed(phase, on_checkpoint, Checkpoint(model.model_digest, state))
             if advances and progress is not None:
                 phase = "progress"
                 timed(phase, progress, state.step, intervals)
@@ -163,7 +191,7 @@ def simulate(
 
     if recorder is not None:
         try:
-            count = 0 if last_valid is None else last_valid + 1
+            count = 0 if last_valid is None else last_valid - first + 1
             finished = timed("history", recorder.finish, count)
             if finished.sample_count != count:
                 raise ValueError("finished history does not match the committed sample count")
@@ -177,7 +205,7 @@ def simulate(
     if history is not None or status != "complete":
         snapshot = {
             "status": status, "last_valid_step": last_valid,
-            "runtime": {"dt_s": model.clock.dt_s, "intervals": intervals},
+            "runtime": {"dt_s": model.clock.dt_s, "intervals": intervals, "first_sample_step": first},
             "resolved_config": manifest,
             "trim": None if trim is None else asdict(trim),
             "failure": None if failure is None else asdict(failure),
@@ -191,5 +219,13 @@ def simulate(
     peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     peak_rss_bytes = int(peak_rss if sys.platform == "darwin" else peak_rss * 1024)
     phase_ns["total"] = perf_counter_ns() - started
-    report = RunReport(MappingProxyType(phase_ns), peak_rss_bytes, failure, acceptance)
-    return RunResult(status, last_valid, state, manifest, trim, history, report)
+    window = None
+    if failure is not None and model.wet_step is not None:
+        window = difference_window(failure.step - first, channel=failure.channel or failure.phase,
+                                   committed={} if history is None else history.arrays)
+        window["first_sample_step"] = first
+    report = RunReport(MappingProxyType(phase_ns), peak_rss_bytes, failure, acceptance, window)
+    checkpoint = None
+    if model.model_digest is not None and state is not None and last_valid != intervals:
+        checkpoint = Checkpoint(model.model_digest, state)
+    return RunResult(status, last_valid, state, manifest, trim, history, report, initial_checkpoint, checkpoint)

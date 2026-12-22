@@ -11,6 +11,7 @@ from amphisim.control.observations import Observation
 from amphisim.core.types import BodyLoads, BodySolution, BodyState, Reference, constant_array
 from amphisim.motor import ElectricalStep, advance as advance_motor
 from amphisim.propeller import PropellerLoad
+from amphisim.simulation.still_water import sample as sample_still
 from amphisim.simulation.state import RunState
 from amphisim.vehicle.assembly import assemble, rotor_terms
 from amphisim.vehicle.geometry import Kinematics, kinematics
@@ -39,6 +40,7 @@ class StepView:
     body_solution: BodySolution
     control_updated: bool
     control_command: AirCommand | None
+    wet_diagnostics: dict | None = None
 
 
 class StepError(RuntimeError):
@@ -70,7 +72,7 @@ def step(
     """Evaluate t[k] and return a candidate for k+1, or the same state for a sample-only call."""
     bindings = model.air_step
     if bindings is None:
-        raise ValueError("single stepping requires prepared dry-air bindings")
+        raise ValueError("single stepping requires prepared runtime bindings")
     index = state.step
     if index > model.clock.intervals or (advance and index == model.clock.intervals):
         raise ValueError("cannot advance beyond the configured final sample")
@@ -90,8 +92,48 @@ def step(
     if invalid.size:
         raise StepError(index, time_s, model.geometry.rotor_ids[invalid[0]], float("inf"))
     np.multiply(speed, 60 / tau, out=workspace._shaft_rpm)
-    propeller = bindings.lookup_air(workspace._shaft_rpm)
-    damping = bindings.damping_load(state.body.angular_velocity_B)
+    wet = model.wet_step is not None
+    diagnostics = None
+    extra_mass = 0.0
+    wet_detection = state.wet_detection
+    directions = state.directions
+    valid = state.wet_reference_valid
+    hull_fraction = state.hull_fraction
+    pid_options = {}
+    version = "static_air"
+    if wet:
+        propeller, disk, samples, buoyancy, hull = sample_still(model, state, points, workspace._shaft_rpm, time_s)
+        extra_mass = hull.added_mass_kg
+        terms = (buoyancy, hull.terms)
+        directions = tuple(item.candidate for item in samples)
+        valid = np.array([item.reference_valid for item in directions])
+        hull_fraction = hull.displaced_fraction
+        clearance = points.hub_W[:, 2]
+        wet_detection = wet_detection + ((clearance < 0) - wet_detection) * model.wet_detection_alpha
+        table = model.propeller_map.table
+        water = wet_detection > 0.5
+        pid_options = {
+            "buoyancy_N": float(buoyancy.force_W[:, 2].sum()),
+            "added_mass_kg": extra_mass,
+            "inverse": lambda thrust: table.inverse(thrust, water),
+            "max_thrust_N": table.thrust_limit(water),
+        }
+        diagnostics = {
+            "height_background_m": clearance, "height_local_m": clearance,
+            "disk_wet_fraction": disk.wet_fraction, "disk_min_clearance_m": disk.min_clearance_m,
+            "disk_max_clearance_m": disk.max_clearance_m, "wet_detection": wet_detection,
+            "ref_valid": valid, "wet_reference_rpm": [item.reference_rpm or 0.0 for item in directions],
+            "regime": [("dry", "entering", "submerged", "exiting", "undecided").index(item.regime)
+                       for item in samples],
+            "weight_target": propeller.target, "weight_used": propeller.used,
+            "exit_fr_outside": propeller.fr_outside & np.array([item.regime == "exiting" for item in samples]),
+            "added_mass_kg": extra_mass, "hull_displaced_fraction": hull_fraction,
+            "reference_position_world_m": reference.position_W,
+        }
+        version = "still_transition_v1"
+    else:
+        propeller = bindings.lookup_air(workspace._shaft_rpm)
+        terms = (bindings.damping_load(state.body.angular_velocity_B),)
     pulse = model.pulse_load(time_s)
 
     observation = bindings.observe(state.body, speed)
@@ -101,7 +143,7 @@ def step(
         command = bindings.command(state.duty)
     elif index % model.clock.control_stride == 0:
         control_command, integral = model.pid(
-            observation, reference, integral, model.clock.control_period_s,
+            observation, reference, integral, model.clock.control_period_s, **pid_options,
         )
         command = control_command.duty
     else:
@@ -110,12 +152,12 @@ def step(
     electrical = advance_motor(
         duty, speed, propeller.Q_Nm, dt_s, model.powertrain, model.shaft_layout,
         previous_bus_V=state.previous_bus_V, step=index, time_s=time_s,
-        solve_bus=bindings.solve_bus,
+        solve_bus=bindings.solve_bus, representative=model.heave,
     )
     rotor = rotor_terms(model.geometry.rotor_ids, points.R_WB, model.geometry.hub_arm_B,
                         model.shaft_layout.axis_B, propeller.T_N, electrical.shaft.reaction_torque_B_Nm,
-                        version="static_air")
-    loads = assemble(rotor, damping, pulse)
+                        version=version)
+    loads = assemble(rotor, *terms, pulse, added_mass_kg=extra_mass)
     body = model.body_solver(model.dry_body, state.body, loads, dt_s, step=index, advance=advance)
 
     bus = electrical.bus
@@ -133,10 +175,11 @@ def step(
         _validate_body(next_body, index, time_s, "body_candidate")
 
     view = StepView(time_s, state, reference, points, propeller, observation, duty, electrical, loads, body,
-                    control_command is not None, control_command)
+                    control_command is not None, control_command, diagnostics)
     if next_body is None:
         return view, state
     candidate = RunState(next_body, electrical.shaft.omega_next_radps, duty,
-                         state.wet_reference_valid, step=index + 1, previous_bus_V=electrical.bus.bus_V,
-                         height_integral_m_s=integral)
+                         valid, step=index + 1, previous_bus_V=electrical.bus.bus_V,
+                         height_integral_m_s=integral, directions=directions,
+                         hull_fraction=hull_fraction, wet_detection=wet_detection)
     return view, candidate

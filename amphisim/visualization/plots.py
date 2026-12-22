@@ -15,9 +15,10 @@ def render_hover(directory: Path, history, config: dict) -> None:
     figure = Figure(figsize=(8, 6), layout="constrained")
     FigureCanvasAgg(figure)
     axes = figure.subplots(4, 1, sharex=True)
-    for axis, label, values, target in zip(axes[:3], "XYZ", position.T, [0, 0, target_z], strict=True):
+    reference = history.get("reference_position_world_m", np.broadcast_to([0, 0, target_z], position.shape))
+    for axis, label, values, target in zip(axes[:3], "XYZ", position.T, reference.T, strict=True):
         axis.plot(t, values, label="Actual")
-        axis.axhline(target, linestyle="--", color="0.45", label="Reference")
+        axis.plot(t, target, linestyle="--", color="0.45", label="Reference")
         axis.set_ylabel(f"{label} (m)")
     axes[0].legend()
     w, x, y, z = history["quaternion_wxyz"].T

@@ -280,6 +280,7 @@ def advance_shaft(
     shaft_speed_radps: ArrayLike, drive_Nm: ArrayLike, load_Nm: ArrayLike,
     shaft_inertia_kg_m2: ArrayLike, dt_s: float, layout: ShaftLayout, *,
     film_inertia_kg_m2: ArrayLike | None = None, step: int = 0, time_s: float = 0.0,
+    representative: bool = False,
 ) -> ShaftStep:
     """Advance with frozen quadratic drag and inertia over one interval, without mutating inputs."""
     speed = _channel_vector(shaft_speed_radps, "shaft_speed_radps")
@@ -295,6 +296,12 @@ def advance_shaft(
     if np.any(speed < 0) or np.any(load < 0) or np.any(dry_inertia <= 0) or np.any(film < 0):
         raise ValueError("shaft speed, load and film inertia must be nonnegative and dry inertia positive")
 
+    if representative:
+        if any(not np.allclose(values, values[0], atol=1e-12, rtol=0)
+               for values in (speed, drive, load, dry_inertia, film)):
+            raise ValueError("representative shaft requires four identical loads and shaft inputs")
+        speed, drive, load, dry_inertia, film = (values[:1] for values in (speed, drive, load, dry_inertia, film))
+
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         inertia = dry_inertia + film
         step_per_inertia = dt_s / inertia
@@ -309,7 +316,7 @@ def advance_shaft(
         momentum_rate = (next_speed - speed) / step_per_inertia
         stop = np.maximum(0.0, -free) / step_per_inertia
         residual = momentum_rate - (drive - Qstep + stop)
-        reaction = -np.asarray(layout.spin) * (Qstep + momentum_rate)
+        reaction = Qstep + momentum_rate
         # Account for differencing two nearly equal stored speeds at small dt.
         roundoff = 8 * np.finfo(float).eps * (speed + next_speed) / step_per_inertia
         torque_scale = np.maximum(1.0, np.maximum(np.abs(drive), np.maximum(Qstep, stop)))
@@ -322,7 +329,11 @@ def advance_shaft(
         index = failed[0]
         error = float(residual[index]) if finite[index] else float("inf")
         raise ShaftSolveError(step, time_s, layout.rotor_ids[index], error, "shaft momentum balance failed")
-    return ShaftStep(next_speed, Qstep, reaction[:, None] * np.asarray(layout.axis_B),
+    if representative:
+        next_speed, Qstep, reaction, inertia, momentum_rate, stop, residual = (
+            np.repeat(values, 4) for values in (next_speed, Qstep, reaction, inertia, momentum_rate, stop, residual)
+        )
+    return ShaftStep(next_speed, Qstep, (-layout.spin * reaction)[:, None] * layout.axis_B,
                      inertia, momentum_rate, stop, residual)
 
 
@@ -330,7 +341,7 @@ def advance(
     duty: ArrayLike, shaft_speed_radps: ArrayLike, load_Nm: ArrayLike, dt_s: float,
     motors: SharedBus, layout: ShaftLayout, *, film_inertia_kg_m2: ArrayLike | None = None,
     previous_bus_V: float | None = None, step: int = 0, time_s: float = 0.0,
-    solve_bus: Callable[..., BusSolution] = solve_shared_bus,
+    solve_bus: Callable[..., BusSolution] = solve_shared_bus, representative: bool = False,
 ) -> ElectricalStep:
     """Evaluate the bus at the current speed, then compute a shaft-state candidate."""
     if layout.rotor_ids != motors.rotor_ids:
@@ -338,7 +349,8 @@ def advance(
     bus = solve_bus(duty, shaft_speed_radps, motors, previous_bus_V=previous_bus_V,
                            step=step, time_s=time_s)
     shaft = advance_shaft(shaft_speed_radps, bus.drive_Nm, load_Nm, motors.shaft_inertia_kg_m2,
-                          dt_s, layout, film_inertia_kg_m2=film_inertia_kg_m2, step=step, time_s=time_s)
+                          dt_s, layout, film_inertia_kg_m2=film_inertia_kg_m2, step=step, time_s=time_s,
+                          representative=representative)
     return ElectricalStep(bus, shaft)
 
 

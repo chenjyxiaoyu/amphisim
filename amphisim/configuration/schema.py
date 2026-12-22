@@ -30,7 +30,7 @@ SCENARIO = {
     **dict.fromkeys("horizontal_position_hold blade_film_inertia blade_film_torque".split(), bool),
     "initial_position_xy_m": [NUMBER, 2],
     "crossing": "hover entry exit",
-    "motion_mode": "free locked",
+    "motion_mode": "free locked heave",
     "buoyancy_model": "central distributed",
     "wave_load_model": "central distributed",
     "hull_hydro_model": "central sectional",

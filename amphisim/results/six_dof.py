@@ -78,11 +78,12 @@ def _json(path: Path, data) -> None:
         stream.write("\n")
 
 
-def write_incomplete(directory: Path, config: dict, assessment: dict) -> None:
+def write_incomplete(directory: Path, config: dict, assessment: dict, *,
+                     diagnostics: Mapping[str, dict] | None = None) -> None:
     """Record a failed or cancelled attempt and leave its completion marker in place."""
     with TemporaryDirectory(dir=directory) as tmp:
         staging = Path(tmp)
-        files = {"config.json": config, "assessment.json": assessment}
+        files = {"config.json": config, "assessment.json": assessment, **(diagnostics or {})}
         for name, data in files.items():
             _json(staging / name, data)
             try:
@@ -97,6 +98,7 @@ def write_incomplete(directory: Path, config: dict, assessment: dict) -> None:
 def write_archive(
     directory: Path, config: dict, history: Mapping[str, np.ndarray], assessment: dict, *,
     cancelled: Callable[[], bool], render: Callable | None = None,
+    diagnostics: Mapping[str, dict] | None = None,
 ) -> None:
     """Stage and validate data, then link each file without replacing an existing path."""
     if config["status"] != "complete" or not (directory / MARKER).is_file():
@@ -105,12 +107,16 @@ def write_archive(
         staging = Path(tmp)
         _json(staging / "config.json", config)
         _json(staging / "assessment.json", assessment)
+        for name, data in (diagnostics or {}).items():
+            _json(staging / name, data)
         np.savez(staging / "history.npz", **history, step_t=history["t"][:-1])
         read_history(staging / "history.npz", json.loads((staging / "config.json").read_text(encoding="utf-8")))
         with (staging / "metrics.csv").open("x", encoding="utf-8", newline="") as stream:
             output = csv.writer(stream)
             output.writerow(("metric", "unit", "value", "channel"))
             for name, value in assessment["metrics"].items():
+                if isinstance(value, dict):
+                    continue
                 channel = ("rotors" if name == "peak_current_A" else
                            "bus" if name == "peak_bus_residual_V" else "body")
                 output.writerow((name, "1" if name.endswith("_fraction") else name.rsplit("_", 1)[-1], value, channel))

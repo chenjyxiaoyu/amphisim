@@ -8,7 +8,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
-from amphisim.results.schema import FIELDS
+from amphisim.results.schema import FIELDS, WET_FIELDS
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -20,25 +20,30 @@ class Archive:
 
 def read_history(path: Path, meta: dict) -> Mapping[str, np.ndarray]:
     """Verify the recorded dry-air layout and return independent read-only arrays."""
-    if meta["schema_version"] != 1 or meta["archive_kind"] != "dry_hover_core_v1":
+    if meta["schema_version"] != 1 or meta["archive_kind"] not in {"dry_hover_core_v1", "still_water_v1"}:
         raise ValueError("unsupported archive schema")
     rotor_ids = [rotor["id"] for rotor in meta["resolved_config"]["vehicle"]["rotors"]]
     if len(rotor_ids) != 4 or len(set(rotor_ids)) != 4 or meta["rotor_ids"] != rotor_ids:
         raise ValueError("invalid rotor ordering")
     runtime = meta["runtime"]
-    count = runtime["intervals"] + 1
+    first = runtime.get("first_sample_step", 0)
+    if type(first) is not int or not 0 <= first <= runtime["intervals"]:
+        raise ValueError("invalid first sample step")
+    wet = meta["archive_kind"] == "still_water_v1"
+    fields = WET_FIELDS if wet else FIELDS
+    count = runtime["intervals"] + 1 - first
     term_ids = meta["manifest"]["history"]["term_ids"]
     history_meta = meta["manifest"]["history"]
-    if (meta["last_valid_step"] != count - 1 or history_meta["samples"] != count
+    if (meta["last_valid_step"] != runtime["intervals"] or history_meta["samples"] != count
         or history_meta["planned_samples"] != count):
         raise ValueError("inconsistent sample count metadata")
-    if len(term_ids) != len(set(term_ids)) or count < 2:
+    if len(term_ids) != len(set(term_ids)) or count < (1 if wet else 2):
         raise ValueError("invalid archive axes")
     with np.load(path, allow_pickle=False) as file:
-        if set(file.files) != {*FIELDS, "step_t"} or len(file.files) != len(FIELDS) + 1:
+        if set(file.files) != {*fields, "step_t"} or len(file.files) != len(fields) + 1:
             raise ValueError("history fields do not match schema")
         arrays = dict(file)
-    for name, field in FIELDS.items():
+    for name, field in fields.items():
         array = arrays[name]
         expected = (count, *field.sample_shape(len(term_ids)))
         if array.shape != expected or array.dtype != np.dtype(field.dtype):
@@ -51,7 +56,7 @@ def read_history(path: Path, meta: dict) -> Mapping[str, np.ndarray]:
             raise ValueError(f"{name}: history metadata differs from data")
     dt = runtime["dt_s"]
     t = arrays["t"]
-    if not np.isfinite(dt) or dt <= 0 or not np.array_equal(t, np.arange(count) * dt):
+    if not np.isfinite(dt) or dt <= 0 or not np.array_equal(t, np.arange(first, first + count) * dt):
         raise ValueError("invalid physics sample clock")
     if arrays["step_t"].dtype != t.dtype or not np.array_equal(arrays["step_t"], t[:-1]):
         raise ValueError("invalid interval time axis")

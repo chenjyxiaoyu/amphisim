@@ -22,7 +22,7 @@ def validate_scenario(scenario, environment, fail):
     if duration <= 0 or (crossing != "hover" and start + duration > timing["duration_s"]):
         fail("scenario.reference.reference_duration_s", "trajectory must complete within the run")
     hold = scenario["horizontal_position_hold"]
-    if hold and scenario["motion_mode"] == "locked":
+    if hold and scenario["motion_mode"] != "free":
         fail("scenario.horizontal_position_hold", "incompatible with locked motion")
     if reference["reference_mode"] == "inclined":
         if scenario["motion_mode"] != "free" or not hold:
@@ -42,6 +42,8 @@ def validate_scenario(scenario, environment, fail):
     for key in ("hull_film_drain_time_s", "blade_film_drain_time_s"):
         if scenario[key] <= 0:
             fail(f"scenario.{key}", "must be positive")
+    if scenario["control"]["wet_detection_tau_s"] <= 0:
+        fail("scenario.control.wet_detection_tau_s", "must be positive")
     if scenario["transition"]["critical_cavitation"] <= 0:
         fail("scenario.transition.critical_cavitation", "must be positive")
 

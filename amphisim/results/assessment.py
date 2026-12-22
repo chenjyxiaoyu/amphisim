@@ -2,9 +2,13 @@
 
 import numpy as np
 
+from amphisim.results.still_water import assess_still
+
 
 def assess(history, manifest: dict) -> dict:
     """Evaluate numeric health, trim, and trajectory limits without re-running physics."""
+    if "water_surface.mode" in manifest["resolved_config"].get("active_capabilities", {}):
+        return assess_still(history, manifest)
     checks = {}
     failures = []
     evidence = {"evidence_level": "numerical_dry_hover", "warnings": []}

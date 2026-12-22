@@ -7,6 +7,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from amphisim.core.types import BodyState, constant_array
+from amphisim.propeller.transition import DirectionState
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -18,6 +19,10 @@ class RunState:
     step: int = 0
     previous_bus_V: float | None = None
     height_integral_m_s: float = 0.0
+
+    directions: tuple[DirectionState, ...] = ()
+    hull_fraction: float | None = None
+    wet_detection: NDArray[np.float64] | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.step, bool) or not isinstance(self.step, Integral) or self.step < 0:
@@ -33,3 +38,5 @@ class RunState:
         if valid.shape != (4,) or valid.dtype != np.bool_:
             raise ValueError("wet_reference_valid must have four boolean channels")
         object.__setattr__(self, "wet_reference_valid", np.frombuffer(valid.tobytes(), dtype=np.bool_))
+        if self.wet_detection is not None:
+            object.__setattr__(self, "wet_detection", constant_array(self.wet_detection))

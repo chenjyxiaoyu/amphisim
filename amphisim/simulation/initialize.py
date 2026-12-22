@@ -23,6 +23,10 @@ class TrimReport:
     moment_residual_B_Nm: NDArray[np.float64]
     shaft_torque_residual_Nm: NDArray[np.float64]
     iterations: int
+    balanced: bool = True
+    reference_rpm: float | None = None
+    thrust_clipped: bool = False
+    strategy: str = "air_symmetric"
 
 
 class TrimError(ValueError):

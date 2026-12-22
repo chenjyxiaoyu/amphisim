@@ -3,14 +3,17 @@
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
+from hashlib import sha256
+import json
 from pathlib import Path
+from math import expm1
 import re
 from types import MappingProxyType
 
 import numpy as np
 
 from amphisim.backends.numpy_backend import solve
-from amphisim.calibration.build_tables import REFERENCE_TABLE_ID, load_reference_map
+from amphisim.calibration.build_tables import REFERENCE_TABLE_ID, load_exit_curve, load_reference_map
 from amphisim.configuration import ResolvedConfig
 from amphisim.control.allocation import x_pid_mixer
 from amphisim.control.command import AirCommand, AirCommandMap, hold_duty
@@ -21,7 +24,15 @@ from amphisim.core.types import BodyState, LoadTerms, Reference, constant_array
 from amphisim.motor import BatteryParams, BusSolution, MotorParams, SharedBus, solve_shared_bus
 from amphisim.propeller import PropellerLoad, PropellerMap
 from amphisim.simulation.initialize import trim_air
-from amphisim.simulation.reference import HoverReference
+from amphisim.simulation.reference import HoverReference, SmoothReference
+from amphisim.simulation.static_heave import trim_still
+from amphisim.simulation.still_water import StillWaterBindings, buoyancy, sample
+from amphisim.environment.water_surface import StillWater
+from amphisim.hydrodynamics.hull_loads import CentralHull, evaluate_central
+from amphisim.propeller.disk import DiskGrid, still_water_wetting
+from amphisim.propeller.entry import VentilationParams, density_target
+from amphisim.propeller.transition import classify, evaluate
+
 from amphisim.vehicle.assembly import angular_damping_term, pulse_term
 from amphisim.vehicle.definition import DryBody, Geometry, ShaftLayout
 from amphisim.vehicle.geometry import DisplacementGeometry
@@ -45,6 +56,32 @@ _IMPLEMENTATIONS: Mapping[Capability, Implementation] = MappingProxyType({
 })
 
 
+_STILL_IMPLEMENTATIONS = {
+    ("motion_mode", "heave"): partial(solve, mode="heave"),
+    ("trim", "symmetric"): trim_still,
+    ("control_mode", "pid"): AirPID.compute,
+    ("reference_mode", "smooth"): SmoothReference,
+    ("allocation", "bus_checked"): x_pid_mixer,
+    ("water_surface.mode", "still"): StillWater,
+    ("buoyancy_model", "distributed"): buoyancy,
+    ("wave_load_model", "central"): evaluate_central,
+    ("hull_hydro_model", "central"): evaluate_central,
+    ("hull_film_model", "empirical"): evaluate_central,
+    ("rotor_transition_model", "quasisteady"): evaluate,
+    ("direction", "local"): classify,
+    ("disk", "hub"): still_water_wetting,
+    ("water_rate", "continuous"): sample,
+    ("transition.depth_law", "edge"): evaluate,
+    ("transition.depth_law", "linear"): evaluate,
+    ("transition.entry_model", "ventilation"): VentilationParams,
+    ("transition.entry_model", "density_curve"): density_target,
+    ("transition.ventilation", "typical"): VentilationParams,
+    ("transition.ventilation", "full"): VentilationParams,
+    ("transition.cavitation", "on"): VentilationParams,
+
+}
+
+
 class MissingCapabilities(ValueError):
     def __init__(self, scenario_id: str, missing: tuple[Capability, ...]):
         self.scenario_id = scenario_id
@@ -66,8 +103,7 @@ def _requested(snapshot: dict, *, fixed_duty: bool = False) -> tuple[Capability,
         ("control_mode", scenario["control_mode"]), ("observation_mode", scenario["observation_mode"]),
         ("allocation", models["allocation"]), ("recording.level", scenario["recording"]["level"]),
     ]
-    if scenario["recording"]["plots"]:
-        result.append(("recording.plots", True))
+
     if scenario["horizontal_position_hold"]:
         result.append(("horizontal_position_hold", True))
     if scenario["near_water_model"] != "off":
@@ -109,11 +145,15 @@ def _requested(snapshot: dict, *, fixed_duty: bool = False) -> tuple[Capability,
         result = [(key, value) for key, value in result if key not in overridden]
         result.extend((("reference_mode", "hover_constant"), ("control_mode", "air_pid"),
                        ("allocation", "air_pid_bounded")))
+    if scenario["crossing"] != "hover" and scenario["recording"]["level"] == "full":
+        result.remove(("recording.level", "full"))
     if fixed_duty:
-        if not dry:
-            raise ValueError("fixed-duty stepping requires the dry-air symmetric trim and tabulated map")
+        if not dry and (scenario["crossing"] == "hover" or snapshot["environment"]["water_surface"]["mode"] != "still"):
+            raise ValueError("fixed-duty stepping requires a dry-air or still-water model")
         skipped = {"reference_mode", "control_mode", "observation_mode", "allocation",
                    "recording.level", "recording.plots", "horizontal_position_hold"}
+        if not dry:
+            skipped.remove("reference_mode")
         result = [(key, value) for key, value in result if key not in skipped]
         result.extend((("control_mode", "fixed_duty"), ("observation_mode", "ideal")))
     return tuple(result)
@@ -159,9 +199,13 @@ class PreparedModel:
     shaft_layout: ShaftLayout
     air_step: AirStepBindings | None
     pid: Callable[[Observation, Reference, float, float], tuple[AirCommand, float]] | None
-    reference: HoverReference | None
+    reference: HoverReference | SmoothReference | None
     body_solver: Implementation
     pulse_load: Callable[[float], LoadTerms]
+    wet_step: StillWaterBindings | None = None
+    heave: bool = False
+    wet_detection_alpha: float = 0.0
+    model_digest: str | None = None
 
     def manifest(self) -> dict:
         result = self._config.snapshot()
@@ -174,6 +218,11 @@ class PreparedModel:
             result["static_table"] = {
                 "id": REFERENCE_TABLE_ID, "sha256": self.propeller_map.source_sha256,
             }
+        if self.wet_step is not None:
+            result["model_version"] = "still_water_v1"
+            result["model_digest"] = self.model_digest
+            result["capability_gaps"] = ["waves", "wake", "retained_hull_film", "blade_film",
+                                         "near_water", "sectional_hydrodynamics", "sensor_observations"]
         return result
 
 
@@ -192,14 +241,17 @@ def prepare(
         not re.fullmatch(r"[A-Za-z0-9_-]+", experiment_name) or experiment_name == scenario_id
     ):
         raise ValueError("experiment_name must be a safe ID distinct from scenario_id")
+    scenario = snapshot["scenario"]
+    wet = scenario["crossing"] != "hover" and snapshot["environment"]["water_surface"]["mode"] == "still"
     registry = dict(_IMPLEMENTATIONS)
+    if wet:
+        registry.update(_STILL_IMPLEMENTATIONS)
     if implementations is not None:
         registry.update(implementations)
     required = _requested(snapshot, fixed_duty=fixed_duty)
     missing = tuple(key for key in required if not callable(registry.get(key)))
     if missing:
         raise MissingCapabilities(scenario_id, missing)
-    scenario = snapshot["scenario"]
     timing = scenario["timing"]
     clock = FixedClock.from_periods(
         timing["dt_s"], timing["duration_s"], snapshot["effective_models"]["wake_period_s"],
@@ -258,12 +310,13 @@ def prepare(
         raise ValueError(f"scenario {scenario_id!r}: invalid rotor axes or spins: {error}") from error
     motion = ("motion_mode", scenario["motion_mode"])
     body_solver = registry[motion]
-    if body_solver is _IMPLEMENTATIONS[motion]:
+    if body_solver is _IMPLEMENTATIONS.get(motion, _STILL_IMPLEMENTATIONS.get(motion)):
         body_solver = partial(registry[("rigid_body", "numpy")], mode=scenario["motion_mode"])
     air_step = None
     pid = None
     reference = None
-    pid_key = ("control_mode", "air_pid")
+    pid_key = ("control_mode", "pid" if wet else "air_pid")
+    allocation = "bus_checked" if wet else "air_pid_bounded"
     if pid_key in required and (propeller_map is not None or registry[pid_key] is AirPID.compute):
         if propeller_map is None:
             raise ValueError(f"scenario {scenario_id!r}: air PID requires a reversible static map")
@@ -274,7 +327,7 @@ def prepare(
             inverse, float(propeller_map.table.thrust_N[0, -1]), powertrain.ke_kt,
             powertrain.winding_resistance_ohm, powertrain.no_load_current_A,
             powertrain.current_limit_A, powertrain.esc_gain, battery.open_circuit_voltage_V,
-            battery.battery_resistance_ohm,
+            battery.battery_resistance_ohm, loaded_feedforward=not wet,
         )
         gains = scenario["control"]
         attitude = snapshot["controller"]
@@ -284,12 +337,19 @@ def prepare(
             (gains["kp_per_s2"], gains["kd_per_s"], gains["ki_per_s3"]), gains["integral_limit_m_s"],
             constant_array(attitude["attitude_kp"]), constant_array(attitude["attitude_kd"]),
             (position["kp_per_s2"], position["kd_per_s"]) if scenario["horizontal_position_hold"] else None,
-            position["tilt_limit_rad"], registry[("allocation", "air_pid_bounded")](geometry, shaft_layout),
+            position["tilt_limit_rad"], registry[("allocation", allocation)](geometry, shaft_layout),
             command_map,
         )
         pid = partial(registry[pid_key], controller)
-        reference = registry[("reference_mode", "hover_constant")](
-            scenario["reference"]["target_z_m"], scenario["yaw_reference_rad"],
+        if not wet:
+            reference = registry[("reference_mode", "hover_constant")](
+                scenario["reference"]["target_z_m"], scenario["yaw_reference_rad"],
+            )
+    if wet:
+        trajectory = scenario["reference"]
+        reference = registry[("reference_mode", "smooth")](
+            trajectory["initial_z_m"], trajectory["target_z_m"], trajectory["reference_start_s"],
+            trajectory["reference_duration_s"], scenario["yaw_reference_rad"],
         )
     if fixed_duty or pid is not None:
         lookup = registry[static_capability]
@@ -306,6 +366,44 @@ def prepare(
             registry[("powertrain", "shared_bus")],
             partial(angular_damping_term, dry_body.inertia_B, wet_fraction=0.0, sectional=False),
         )
+    still = None
+    digest = None
+    heave = scenario["motion_mode"] == "heave"
+    if wet:
+        if propeller_map is None:
+            raise ValueError("still-water runtime requires a reversible static map")
+        if heave and (
+            not np.allclose(geometry.hub_arm_B[:, 2], geometry.hub_arm_B[0, 2])
+            or not np.allclose(shaft_layout.axis_B, [0, 0, 1])
+            or any(scenario[key] != 0 for key in ("initial_roll_rad", "initial_pitch_rad",
+                                                   "pulse_roll_Nm", "pulse_pitch_Nm"))
+            or (not fixed_duty and scenario["initial_yaw_rad"] != scenario["yaw_reference_rad"])
+        ):
+            raise ValueError("heave requires symmetric commands and level, equal-height vertical thrust axes")
+        env = snapshot["environment"]
+        hull = vehicle["hull"]
+        transition = scenario["transition"]
+        ventilation = None if transition["entry_model"] == "density_curve" else VentilationParams(
+            env["atmospheric_pressure_Pa"], env["vapor_pressure_Pa"], transition["critical_cavitation"],
+            transition["ventilation"], transition["cavitation"] != "off",
+        )
+        still = StillWaterBindings(
+            CentralHull(hull["displacement_m3"], hull["central_height_m"] / 2,
+                        hull["water_drag_area_m2"] * scenario["hydro_drag_scale"],
+                        hull["air_drag_area_m2"] * scenario["hydro_drag_scale"],
+                        hull["added_mass_coefficient"] * scenario["added_mass_scale"],
+                        hull["film_coefficient"], env["water_density_kg_m3"], env["air_density_kg_m3"]),
+            load_exit_curve(config.resource_root),
+            DiskGrid.build(shaft_layout.axis_B, propeller_map.params.D / 2, propeller_map.params.hubR),
+            transition["depth_law"], ventilation, scenario["hull_film_model"] == "empirical",
+        )
+        if implementations is None:
+            curve = still.curve
+            inputs = {"config": snapshot, "runtime": "still_water_v1", "fixed_duty": fixed_duty,
+                      "static_map_sha256": propeller_map.source_sha256,
+                      "exit_curve": [curve.fr_train, curve.x.tolist(), curve.thrust_weight.tolist(),
+                                     curve.torque_weight.tolist()]}
+            digest = sha256(json.dumps(inputs, sort_keys=True, allow_nan=False).encode()).hexdigest()
     return PreparedModel(
         config, experiment_name, _freeze(snapshot),
         MappingProxyType({key: registry[key] for key in required}), clock,
@@ -323,4 +421,5 @@ def prepare(
         body_solver,
         partial(pulse_term, start_s=scenario["pulse_start_s"], duration_s=scenario["pulse_duration_s"],
                 moment_xy_B=(scenario["pulse_roll_Nm"], scenario["pulse_pitch_Nm"])),
+        still, heave, -expm1(-clock.dt_s / scenario["control"]["wet_detection_tau_s"]) if wet else 0.0, digest,
     )

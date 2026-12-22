@@ -16,6 +16,7 @@ from amphisim.results.six_dof import (
     ArchiveCancelled, json_ready, reserve_output_dir, write_archive, write_incomplete,
 )
 from amphisim.simulation.build import prepare
+from amphisim.simulation.checkpoint import load_checkpoint, restore
 from amphisim.simulation.run import simulate
 from amphisim.visualization.plots import render_hover
 
@@ -42,7 +43,7 @@ def _metadata(model, result) -> dict:
     }
     return {
         "schema_version": 1,
-        "archive_kind": "dry_hover_core_v1",
+        "archive_kind": "still_water_v1" if model.wet_step is not None else "dry_hover_core_v1",
         "scenario_id": resolved["scenario_id"],
         "case": resolved["case"],
         "status": result.status,
@@ -57,6 +58,8 @@ def _metadata(model, result) -> dict:
         "effective_models": resolved["effective_models"],
         "manifest": manifest,
         "runtime": {"dt_s": model.clock.dt_s, "intervals": model.clock.intervals,
+                    "first_sample_step": result.manifest["first_sample_step"],
+                    "platform": platform.platform(),
                     "duration_s": model.clock.time_s(model.clock.intervals),
                     "control_period_s": model.clock.control_period_s,
                     "wake_period_s": None, "python": platform.python_version(), "numpy": np.__version__,
@@ -96,16 +99,26 @@ def execute(options, *, resource_root: Path, cancelled) -> tuple[int, dict]:
         config = ScenarioResolver(resource_root).resolve(options.scenario, cli, overrides)
         summary["case"] = config.snapshot()["case"]
         if config.snapshot()["scenario"]["recording"]["level"] != "full":
-            raise ValueError("dry hover CLI currently supports recording.level=full")
+            raise ValueError("CLI currently supports recording.level=full")
         model = prepare(config, resource_root)
+        checkpoint = None if getattr(options, "resume", None) is None else load_checkpoint(options.resume)
+        if checkpoint is not None:
+            restore(model, checkpoint)
         directory = reserve_output_dir(options.output_dir, _default_path(model))
     except (ValueError, OSError) as error:
         return 2, {**summary, "status": "parameter_error", "error": str(error)}
 
     summary["output_dir"] = str(directory)
-    result = simulate(model, cancelled=cancelled)
+    result = simulate(model, cancelled=cancelled, resume=checkpoint)
     meta = _metadata(model, result)
     report = None
+    diagnostics = {}
+    if result.initial_checkpoint is not None:
+        diagnostics["initial_checkpoint.json"] = result.initial_checkpoint.snapshot()
+    if result.checkpoint is not None:
+        diagnostics["checkpoint.json"] = result.checkpoint.snapshot()
+    if result.report.failure_window is not None:
+        diagnostics["first_failure_window.json"] = result.report.failure_window
     if cancelled() and meta["status"] == "complete":
         meta["status"] = "cancelled"
     try:
@@ -116,9 +129,9 @@ def execute(options, *, resource_root: Path, cancelled) -> tuple[int, dict]:
         if meta["status"] == "complete":
             plots = meta["resolved_config"]["scenario"]["recording"]["plots"]
             write_archive(directory, meta, history, report, cancelled=cancelled,
-                          render=render_hover if plots else None)
+                          render=render_hover if plots else None, diagnostics=diagnostics)
         else:
-            write_incomplete(directory, meta, report)
+            write_incomplete(directory, meta, report, diagnostics=diagnostics)
     except Exception as error:
         meta["status"] = "cancelled" if isinstance(error, ArchiveCancelled) else "failed"
         meta["failure"] = {"phase": "archive", "message": str(error), "error_type": type(error).__name__}
@@ -127,7 +140,7 @@ def execute(options, *, resource_root: Path, cancelled) -> tuple[int, dict]:
         else:
             report = assess({}, meta)
         try:
-            write_incomplete(directory, meta, report)
+            write_incomplete(directory, meta, report, diagnostics=diagnostics)
         except OSError as diagnostic_error:
             report["diagnostic_error"] = str(diagnostic_error)
     summary.update(report, status=meta["status"])
@@ -147,6 +160,7 @@ def main(argv=None) -> int:
     parser.add_argument("--initial-yaw-deg", type=float)
     parser.add_argument("--config-overrides")
     parser.add_argument("--output-dir")
+    parser.add_argument("--resume", type=Path)
     try:
         options = parser.parse_args(argv)
     except ValueError as error:
