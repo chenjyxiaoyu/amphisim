@@ -6,7 +6,8 @@ from statistics import median
 
 import numpy as np
 
-from amphisim.propeller.entry import density_target, wet_fraction
+from amphisim.propeller.entry import (Cavitation, VentilationParams, cavitation_diagnostic,
+                                     density_target, ventilation_target, wet_fraction)
 from amphisim.propeller.exit import ExitCurve
 
 if TYPE_CHECKING:
@@ -111,6 +112,7 @@ class TransitionLoads:
     fr_outside: np.ndarray
     rpm_clipped: np.ndarray
     entry_outside: np.ndarray
+    cavitation: Cavitation | None
 
 
 def evaluate(
@@ -118,6 +120,7 @@ def evaluate(
     clearance_m, dt_s: float, *, gravity_mps2: float = 9.80665,
     strategy: str = "edge", previous_weight=None, memory_scale: float = 0.0,
     background_clearance_m=None, vortex_reference_m=0.0,
+    ventilation: VentilationParams | None = None,
 ) -> TransitionLoads:
     """Evaluate hub loads at actual rpm; return memory separately for the next step."""
     rpm, h, ref, state = np.broadcast_arrays(np.asarray(rpm, dtype=float), np.asarray(clearance_m, dtype=float),
@@ -129,7 +132,17 @@ def evaluate(
     exit_h = h - vortex_reference_m if memory_scale > 0 or background_clearance_m is None else background_clearance_m
     exit_weight, fr, outside = curve.target(exit_h, ref, radius_m=radius, gravity_mps2=gravity_mps2,
                                             band_m=band, strategy=strategy)
-    entry, entry_outside = density_target(h, radius, band, propeller.air_density_kg_m3, propeller.water_density_kg_m3)
+    diagnostic = None
+    if ventilation is None:
+        entry, entry_outside = density_target(h, radius, band, propeller.air_density_kg_m3, propeller.water_density_kg_m3)
+    else:
+        diagnostic_h = np.where(state == "exiting", exit_h, h)
+        wet = np.where(state == "dry", 0, wet_fraction(diagnostic_h, band))
+        diagnostic = cavitation_diagnostic(ventilation, diagnostic_h, rpm, wet, radius_m=radius,
+                                           gravity_mps2=gravity_mps2, water_density=propeller.water_density_kg_m3)
+        entry = ventilation_target(ventilation, h, wet, diagnostic, radius_m=radius,
+                                   air_density=propeller.air_density_kg_m3, water_density=propeller.water_density_kg_m3)
+        entry_outside = np.zeros_like(rpm, dtype=bool)
     scalar = np.where(state == "submerged", 1.0, np.where(state == "dry", 0.0, wet_fraction(h, band)))
     scalar = np.where(state == "entering", entry, scalar)
     target = np.where((state == "exiting")[..., None], exit_weight, scalar[..., None])
@@ -149,4 +162,4 @@ def evaluate(
     return TransitionLoads(air.T_N + used[..., 0] * (water.T_N - air.T_N),
                            air.Q_Nm + used[..., 1] * (water.Q_Nm - air.Q_Nm),
                            target, used, next_weight, fr, outside, air.rpm_clipped,
-                           entry_outside & (state == "entering"))
+                           entry_outside & (state == "entering"), diagnostic)
