@@ -26,7 +26,7 @@ from amphisim.core.clock import FixedClock
 from amphisim.core.types import BodyState, LoadTerms, Reference, constant_array
 from amphisim.motor import BatteryParams, BusSolution, MotorParams, SharedBus, solve_shared_bus
 from amphisim.propeller import PropellerLoad, PropellerMap
-from amphisim.simulation.plant import apply_trial, parameters
+from amphisim.configuration.plant_trial import apply_trial, parameters
 from amphisim.simulation.initialize import trim_air
 from amphisim.simulation.reference import HoverReference, LinearReference, SmoothReference
 from amphisim.simulation.static_heave import trim_still
