@@ -53,3 +53,27 @@ class Geometry:
             if centers.shape != (5, 3):
                 raise ValueError("explicit geometry requires five section centers")
         return cls(rotor_ids, section_ids, rotor_mounts - com_mount, centers - com_mount)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class DryBody:
+    """Validated rigid-body constants shared by all steps."""
+
+    mass_kg: float
+    inertia_B: NDArray[np.float64]
+    gravity_mps2: float
+    characteristic_length_m: float
+
+    def __post_init__(self) -> None:
+        values = (self.mass_kg, self.gravity_mps2, self.characteristic_length_m)
+        if not np.isfinite(values).all() or self.mass_kg <= 0 or self.gravity_mps2 < 0 or self.characteristic_length_m <= 0:
+            raise ValueError("dry mass and characteristic length must be positive, gravity nonnegative")
+        inertia = np.asarray(self.inertia_B, dtype=np.float64)
+        if inertia.shape != (3, 3) or not np.isfinite(inertia).all() or not np.allclose(
+            inertia, inertia.T, rtol=0, atol=1e-12,
+        ):
+            raise ValueError("dry inertia must be a finite symmetric 3×3 matrix")
+        inertia = (inertia + inertia.T) * 0.5
+        if np.linalg.eigvalsh(inertia)[0] <= 0:
+            raise ValueError("dry inertia must be positive definite")
+        object.__setattr__(self, "inertia_B", constant_array(inertia))

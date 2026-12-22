@@ -2,22 +2,28 @@
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 import re
 from types import MappingProxyType
 
 import numpy as np
 
+from amphisim.backends.numpy_backend import solve
 from amphisim.configuration import ResolvedConfig
 from amphisim.core.clock import FixedClock
 from amphisim.core.types import constant_array
-from amphisim.vehicle.definition import Geometry
+from amphisim.vehicle.definition import DryBody, Geometry
 
 type Capability = tuple[str, str | bool]
 type Implementation = Callable[..., object]
 
 # Register concrete implementations here as their numerical modules land.
-_IMPLEMENTATIONS: Mapping[Capability, Implementation] = MappingProxyType({})
+_IMPLEMENTATIONS: Mapping[Capability, Implementation] = MappingProxyType({
+    ("rigid_body", "numpy"): solve,
+    ("motion_mode", "free"): partial(solve, mode="free"),
+    ("motion_mode", "locked"): partial(solve, mode="locked"),
+})
 
 
 class MissingCapabilities(ValueError):
@@ -98,6 +104,7 @@ class PreparedModel:
     rotor_positions_m: np.ndarray
     inertia_com_kg_m2: np.ndarray
     geometry: Geometry
+    dry_body: DryBody
 
     def manifest(self) -> dict:
         result = self._config.snapshot()
@@ -141,10 +148,17 @@ def prepare(
             (segment["id"], segment["center_mount_m"]) for segment in segments
         ),
     )
+    dry_body = DryBody(
+        vehicle["mass_properties"]["dry_mass_kg"],
+        vehicle["mass_properties"]["inertia_com_kg_m2"],
+        snapshot["environment"]["gravity_mps2"],
+        float(np.max(np.linalg.norm(geometry.hub_arm_B, axis=1))),
+    )
     return PreparedModel(
         config, experiment_name, _freeze(snapshot),
         MappingProxyType({key: registry[key] for key in required}), clock,
         rotor_positions,
-        constant_array(vehicle["mass_properties"]["inertia_com_kg_m2"]),
+        dry_body.inertia_B,
         geometry,
+        dry_body,
     )
