@@ -1,6 +1,7 @@
 """Paired nominal-control sensitivity trials on a fixed theory table."""
 
 import argparse
+import fcntl
 from concurrent.futures import ProcessPoolExecutor
 from hashlib import sha256
 import json
@@ -206,6 +207,15 @@ def open_loop(inputs):
 
 def study(inputs, output, workers):
     output.mkdir(parents=True,exist_ok=True)
+    with (output/".sensitivity.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("another sensitivity study owns this output directory") from error
+        return _run_stages(inputs,output,workers)
+
+
+def _run_stages(inputs,output,workers):
     files = [*sorted(inputs.glob("configs/**/*.json")),*sorted(inputs.glob("data/**/*.json")),
              inputs/"data/measurements/figure_samples.csv"]
     identity = sha256(json.dumps([(str(p.relative_to(inputs)),sha256(p.read_bytes()).hexdigest())
