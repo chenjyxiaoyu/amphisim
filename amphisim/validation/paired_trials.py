@@ -12,6 +12,7 @@ import numpy as np
 from amphisim.configuration import ScenarioResolver
 from amphisim.core.types import BodyState
 from amphisim.motor import advance
+from amphisim.propeller import blade_film, near_water
 from amphisim.results.six_dof import json_ready
 from amphisim.simulation.build import prepare
 from amphisim.simulation.initialize import initialize
@@ -65,6 +66,9 @@ def summarize_trial(archive, report):
         raise OSError(str(failure))
     status = ("complete" if report["status"] == "complete" else
               "trim_failed" if failure.get("error_type") == "TrimError" else "numerical_failure")
+    if status == "complete" and (report.get("solver_healthy") is False or
+            report["checks"].get("numerical_health") is False):
+        status = "numerical_failure"
     result = {"status":status,"failure":failure,"passed":report["passed"],"checks":report["checks"],
               "stability":report.get("stability"),"events":report["crossings"],"trim":meta["trim"],
               "sides":resolved["propulsion_sides"],"clock":{k:meta["runtime"][k] for k in
@@ -157,7 +161,8 @@ def open_loop(inputs):
     rpm = speed * (60/(2*np.pi))
     radius = model.propeller_map.params.D/2
     t = np.arange(401)*.001
-    h = np.interp(t,[0,.05,.2,.25,.4],[-2*radius,-2*radius,2*radius,2*radius,-2*radius])
+    h = np.interp(t,[0,.05,.125,.127,.128,.129,.2,.25,.324,.325,.326,.328,.4],
+                  [-2*radius,-2*radius,0,.004999,.005,.005001,2*radius,2*radius,.005001,.005,.004999,0,-2*radius])
     bodies = [BodyState([0,0,z-model.geometry.hub_arm_B[0,2]], [0,0,v], [1,0,0,0],[0,0,0])
               for z,v in zip(h,np.gradient(h,t))]
     prescribed = {}
@@ -169,6 +174,25 @@ def open_loop(inputs):
         prescribed[strategy] = {"t_s":t,"clearance_m":h,"rpm":rpm,"T_N":thrust,"Q_Nm":torque,
             "weights":[s.loads.used for s in samples],
             "T_impulse_Ns":np.trapz(thrust,t,axis=0),"Q_impulse_Nms":np.trapz(torque,t,axis=0)}
+    water_model = prepare(ScenarioResolver(inputs).resolve("spectrum_coupled_exit"),inputs)
+    water = water_model.wet_step.water
+    air = model.propeller_map.lookup(rpm,"air")
+    wetness = None
+    increments = []
+    # Only the prescribed kinematics are reused here. Each correction is evaluated
+    # on the same edge-law weights to separate its increment from a motor response.
+    for z,weights in zip(h,prescribed["edge"]["weights"]):
+        wet = np.full(4,np.clip((model.propeller_map.params.band_m-z)/(2*model.propeller_map.params.band_m),0,1))
+        correction = near_water.evaluate(water.near,background_clearance_m=z,radius_m=radius,
+            air_thrust_N=air.T_N,air_torque_Nm=air.Q_Nm,wet_fraction=wet,
+            thrust_water_weight=weights[:,0],torque_water_weight=weights[:,1])
+        film = blade_film.evaluate(water.blade,wetness,wet,speed,z,weights[:,1],air.Q_Nm,0.,
+            radius=radius,band=model.propeller_map.params.band_m,density=model.propeller_map.water_density_kg_m3,
+            dt_s=.001)
+        wetness = film.next_wetness
+        increments.append({"near_only_T_N":correction.thrust_increment_N,"near_only_Q_Nm":correction.torque_increment_Nm,
+                           "film_only_J_kg_m2":film.inertia_kg_m2,"film_only_Q_Nm":film.torque_Nm})
+    prescribed["individual_increments"] = increments
     drives = {}
     for field, levels in [(None,(1,)),*DRIVE_FACTORS.items()]:
         for scale in levels:
