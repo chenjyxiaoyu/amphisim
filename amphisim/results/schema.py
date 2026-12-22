@@ -22,6 +22,7 @@ FIELDS = MappingProxyType({
     "velocity_world_mps": Field("m/s", "committed body velocity in W", (3,)),
     "quaternion_wxyz": Field("1", "committed body-to-world attitude", (4,)),
     "omega_body_radps": Field("rad/s", "committed angular velocity in B", (3,)),
+    "height": Field("m", "diagnostic hub clearance above the still-water datum", (4,)),
     "rpm": Field("rpm", "committed shaft speed before table clipping", (4,)),
     "rpm_clipped": Field("1", "static map lookup", (4,), "bool"),
     "T": Field("N", "static map thrust at committed shaft speed", (4,)),

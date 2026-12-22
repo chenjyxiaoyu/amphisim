@@ -60,6 +60,7 @@ def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
         "velocity_world_mps": body.velocity_W,
         "quaternion_wxyz": body.quaternion_wxyz,
         "omega_body_radps": body.angular_velocity_B,
+        "height": view.kinematics.hub_W[:, 2],
         "rpm": view.current.shaft_speed_radps * (60 / tau),
         "rpm_clipped": view.propeller.rpm_clipped,
         "T": view.propeller.T_N,
