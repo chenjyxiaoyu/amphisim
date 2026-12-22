@@ -10,7 +10,7 @@ from zipfile import BadZipFile
 import numpy as np
 
 from amphisim.results.inventory import validate_inventory
-from amphisim.results.schema import AUXILIARY_FIELDS, fields_for
+from amphisim.results.schema import AUXILIARY_FIELDS, WAKE_FIELDS, fields_for
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -18,6 +18,7 @@ class Archive:
     config: dict
     history: Mapping[str, np.ndarray]
     assessment: dict
+    wake: Mapping[str, np.ndarray] | None = None
 
     @property
     def capabilities(self) -> frozenset[str]:
@@ -27,7 +28,7 @@ class Archive:
             capabilities.add("trajectory")
         if level == "full":
             capabilities.update(("diagnostics", "replay"))
-        if "wake_grid" in self.config:
+        if self.wake is not None:
             capabilities.add("wake_grid")
         return frozenset(capabilities)
 
@@ -44,7 +45,7 @@ TRAJECTORY_FIELDS = frozenset({
 
 
 def read_history(path: Path, meta: dict) -> Mapping[str, np.ndarray]:
-    """Verify the recorded dry-air layout and return independent read-only arrays."""
+    """Verify recorded schema and return independent read-only arrays."""
     if meta["schema_version"] != 1 or meta["archive_kind"] not in {"dry_hover_core_v1", "still_water_v1", "wave_crossing_v1"}:
         raise ValueError("unsupported archive schema")
     rotor_ids = [rotor["id"] for rotor in meta["resolved_config"]["vehicle"]["rotors"]]
@@ -131,15 +132,27 @@ def open_archive(path: str | Path) -> Archive:
             if (directory / "history.npz").exists() or "history" in config["manifest"]:
                 raise ValueError("summary contains undeclared history")
             return Archive(config, MappingProxyType({}), assessment)
-        return Archive(config, read_history(directory / "history.npz", config), assessment)
+        history = read_history(directory / "history.npz", config)
+        dynamic = config["resolved_config"].get("wake_clock", {}).get("active", False)
+        if level == "full" and (dynamic or "wake_grid" in config):
+            wake = _read_wake_grid(directory, config, history)
+        else:
+            wake = None
+        return Archive(config, history, assessment, wake)
     except (OSError, KeyError, TypeError, ValueError, EOFError, BadZipFile) as error:
         raise ValueError(f"invalid archive {directory}: {error}") from error
 
 
 def open_wake_grid(path: str | Path, *, archive: Archive | None = None) -> Mapping[str, np.ndarray]:
-    """Read the optional full dynamic wake stream and verify its sample mapping."""
+    """Return the independently validated committed dynamic wake stream."""
     archive = open_archive(path) if archive is None else archive
-    metadata = archive.config.get("wake_grid")
+    if archive.wake is None:
+        raise ValueError("archive has no recorded wake grid capability")
+    return archive.wake
+
+
+def _read_wake_grid(path, config, history):
+    metadata = config.get("wake_grid")
     if metadata is None:
         raise ValueError("archive has no recorded wake grid")
     try:
@@ -156,15 +169,31 @@ def open_wake_grid(path: str | Path, *, archive: Archive | None = None) -> Mappi
             or any(fields[key].dtype != np.float64 for key in ("height_m", "time_s", "lower_xy_m", "dx_m"))
             or origin.shape != (count, 2) or time.shape != (count,) or np.any(np.diff(time) <= 0)
             or dx.shape != () or dx != metadata["dx_m"] or dx <= 0
-            or mapping.dtype != np.int64 or mapping.shape != archive.history["t"].shape
+            or mapping.dtype != np.int64 or mapping.shape != history["t"].shape
             or np.any(np.diff(mapping) < 0) or not np.array_equal(np.unique(mapping), np.arange(count))
             or np.any(mapping < 0) or np.any(mapping >= count)
             or not all(np.isfinite(field).all() for field in fields.values())):
             raise ValueError("invalid wake frame axes")
-        clock = archive.config["runtime"]["dt_s"]
-        if not np.array_equal(time[mapping], archive.history["wake_frame_step"] * clock):
+        if "fields" in metadata:
+            expected = {name: {"dtype": dtype, "unit": unit, "source": source,
+                               "shape": list(fields[name].shape)}
+                        for name, (dtype, unit, source) in WAKE_FIELDS.items() if name in fields}
+            if expected != metadata["fields"]:
+                raise ValueError("wake field manifest contradicts the grid")
+        clock = config["runtime"]["dt_s"]
+        if not np.array_equal(time[mapping], history["wake_frame_step"] * clock):
             raise ValueError("wake mapping disagrees with committed frame history")
-        expected_origin = archive.history["wake_frame_center_m"] - (np.array(height.shape[:0:-1]) - 1) * float(dx) / 2
+        stride = config["resolved_config"].get("wake_clock", {}).get("stride")
+        if stride is not None:
+            first = config["runtime"].get("first_sample_step", 0)
+            steps = first + np.arange(len(mapping))
+            if type(stride) is not int or stride <= 0 or not np.array_equal(history["wake_frame_step"], steps // stride * stride):
+                raise ValueError("wake mapping disagrees with configured frame cadence")
+        if "wake_frame" in history and "inventory" in config["manifest"]:
+            numbers = history["wake_frame"]
+            if not np.array_equal(numbers - numbers[0], mapping):
+                raise ValueError("wake inventory frame numbers disagree with the frame map")
+        expected_origin = history["wake_frame_center_m"] - (np.array(height.shape[:0:-1]) - 1) * float(dx) / 2
         if not np.allclose(origin[mapping], expected_origin, rtol=0, atol=1e-12):
             raise ValueError("wake frame origin disagrees with recorded center")
         return MappingProxyType({name: np.asarray(memoryview(value).toreadonly()) for name, value in fields.items()})

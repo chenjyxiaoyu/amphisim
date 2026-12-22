@@ -6,6 +6,9 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import numpy as np
 
 
+from amphisim.results.schema import WAKE_FIELDS
+
+
 class WakeRecorder:
     def __init__(self, directory: Path, *, first_step, last_step, stride, shape, dt_s, dx_m):
         self.directory = directory
@@ -33,6 +36,17 @@ class WakeRecorder:
         if np.any(rate):
             self.rates[index] = rate
         self.present[index] = True
+
+    def describe(self, sample_count):
+        shapes = {
+            "height_m": self.heights.shape, "rate_mps": self.rates.shape,
+            "lower_xy_m": self.origin.shape, "time_s": (self.count,),
+            "dx_m": (), "sample_frame": (sample_count,),
+        }
+        return {"file": "wake_grid.npz", "frames": self.count, "dx_m": self.dx_m, "fields": {
+            name: {"dtype": dtype, "unit": unit, "source": source, "shape": list(shapes[name])}
+            for name, (dtype, unit, source) in WAKE_FIELDS.items()
+        }}
 
     def finish(self, history):
         frame_step = (np.arange(self.count) + self.first_frame) * self.stride

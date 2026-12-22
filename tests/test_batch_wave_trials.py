@@ -1,6 +1,8 @@
 """Batch contracts for classifications, independent workers and committed resume."""
 
+import json
 from pathlib import Path
+from shutil import copytree
 from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
@@ -45,15 +47,20 @@ class BatchWaveTests(unittest.TestCase):
                 for key in a.history:
                     np.testing.assert_array_equal(a.history[key], b.history[key], err_msg=key)
             stop = Event()
-            interrupted = run("resume", progress=lambda _: stop.set(), cancelled=stop.is_set)
-            self.assertEqual(interrupted["counts"]["incomplete"], 2)
-            committed = root / "resume/trial_0001/trial.json"
+            interrupted = run("resume", workers=2,
+                              progress=lambda row: stop.set() if row["outcome"] != "incomplete" else None,
+                              cancelled=stop.is_set)
+            self.assertGreaterEqual(interrupted["counts"]["incomplete"], 1)
+            self.assertEqual(interrupted["counts"]["program_error"], 0)
+            self.assertEqual(interrupted["counts"]["io_error"], 0)
+            first = interrupted["performance"]["completion_order"][0]
+            committed = root / "resume" / f"trial_{first:04d}" / "trial.json"
             before = committed.stat().st_mtime_ns
             with self.assertRaisesRegex(ValueError, "seed mapping"):
                 run("resume", (9, 15, 31), resume=True)
             resumed = run("resume", workers=2, resume=True)
             self.assertEqual(resumed["counts"], serial["counts"])
-            self.assertEqual(resumed["performance"]["trials_reused"], 1)
+            self.assertEqual(resumed["performance"]["trials_reused"], 3 - interrupted["counts"]["incomplete"], interrupted)
             self.assertEqual(before, committed.stat().st_mtime_ns)
             with np.load(root / "resume/trajectory_statistics.npz", allow_pickle=False) as a, np.load(
                     root / "serial/trajectory_statistics.npz", allow_pickle=False) as b:
@@ -62,6 +69,21 @@ class BatchWaveTests(unittest.TestCase):
                 np.testing.assert_array_equal(a["trial_numbers"], [1, 2, 3])
             render_statistics(root / "resume", root / "statistics.png")
             self.assertGreater((root / "statistics.png").stat().st_size, 1000)
+
+    def test_reject_zero_and_injected_wave_components_before_reserving_output(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            copytree(ROOT / "configs", root / "configs")
+            environment = root / "configs/environments/finite_depth_spectrum.json"
+            original = json.loads(environment.read_text())
+            fixture = json.loads((ROOT / "data/spectrum_48_seed15.json").read_text())
+            fields = ("omega_radps", "amplitude_m", "phase_rad", "wavevector_radpm")
+            for water in ({"significant_height_m": 0.}, {"components": {key: fixture[key] for key in fields}}):
+                updated = {**original, "water_surface": {**original["water_surface"], **water}}
+                environment.write_text(json.dumps(updated))
+                with self.assertRaisesRegex(ValueError, "positive|significant_height"):
+                    run_batch("spectrum_coupled_exit", (15,), root / "attempt", resource_root=root)
+                self.assertFalse((root / "attempt").exists())
 
     def test_all_trial_classifications_and_denominators(self):
         complete = {"status": "complete"}

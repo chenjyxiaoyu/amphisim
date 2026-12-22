@@ -60,6 +60,7 @@ class RunResult:
 def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
     body = view.current.body
     bus = view.electrical.bus
+    command = view.control_command
     loads = view.loads
     terms = loads.terms
     row = {
@@ -76,6 +77,10 @@ def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
         "reference_velocity_world_mps": np.zeros(3) if view.reference is None else view.reference.velocity_W,
         "reference_valid": view.reference is not None,
         "current_limited": bus.current_limited,
+        "command_rpm": np.zeros(4) if command is None else command.rpm,
+        "target_thrust_N": np.zeros(4) if command is None else command.thrust_N,
+        "target_thrust_clipped": (np.zeros(4, dtype=bool) if command is None or command.target_thrust_clipped is None
+                                  else command.target_thrust_clipped),
         "rpm": view.current.shaft_speed_radps * (60 / tau),
         "rpm_clipped": view.propeller.rpm_clipped,
         "T": view.propeller.T_N,
@@ -128,7 +133,8 @@ def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
                    cavitation_sigma=np.zeros(4) if cavitation is None else np.where(cavitation.valid, cavitation.sigma, 0.),
                    cavitation_sigma_valid=np.zeros(4, dtype=bool) if cavitation is None else cavitation.valid,
                    cavitation_factor=np.ones(4) if cavitation is None else cavitation.factor,
-                   entry_depth_outside_history=view.propeller.entry_outside)
+                   entry_depth_outside_history=view.propeller.entry_outside,
+                   ventilation_factor=np.ones(4) if view.propeller.ventilation is None else view.propeller.ventilation)
         command = view.control_command
         limited = np.zeros(4, dtype=bool) if command is None else command.limited
         row.update({
@@ -147,7 +153,7 @@ def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
         water = wet.water
         if water is not None:
             frame = view.current.medium.frame
-            row.update(water.archive_channels)
+            _record_water(row, view, water)
             row.update(
                 height=water.local, height_background_m=water.background, height_local_m=water.local,
                 height_detection_m=water.detection, clearance_rate_mps=water.path_rate,
@@ -163,6 +169,44 @@ def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
                 near_outside=water.near.height_clipped | water.near.loading_clipped,
             )
     return row, tuple(term_id for batch in terms for term_id in batch.ids)
+
+
+def _record_water(row, view, water):
+    body = view.current.body
+    center = water.center_flow
+    retained = next((term for term in water.terms if term.ids[0].startswith("hull_film.retained.")), None)
+    weight = -water.retained_mass * water.gravity
+    film_force = np.zeros_like(weight) if retained is None else retained.force_W[:, 2]
+    downwash = water.background - water.detection
+    previous = view.current.medium
+    film_wetness = water.disk.wet_fraction if previous.film_wetness is None else previous.film_wetness
+    row.update(
+        wake_pit_depth_m=np.maximum(-downwash, 0.),
+        vortex_width_m=np.full(4, water.vortex_width),
+        air_wake_force_N=water.head * (np.pi * water.width**2 * water.density * water.gravity),
+        near_water_thrust_gain=1 + np.divide(water.near.thrust_increment_N, water.air_thrust,
+                                            out=np.zeros(4), where=water.air_thrust != 0),
+        near_water_torque_gain=1 + np.divide(water.near.torque_increment_Nm, water.air_torque,
+                                            out=np.zeros(4), where=water.air_torque != 0),
+        wake_width_m=water.width, wake_nd_height_m=downwash, vortex_target_depth_m=water.vortex_equilibrium,
+        analytic_wake_depth_m=previous.wake_depth,
+        vortex_reference_depth_m=np.broadcast_to(water.vortex_reference, (4,)),
+        local_water_elevation_center_m=water.center_local_eta,
+        water_elevation_center_m=center.eta_m,
+        water_elevation_rate_along_path_mps=center.eta_rate_mps + center.slope @ body.velocity_W[:2],
+        water_surface_slope_center_xy=center.slope,
+        water_relative_velocity_center_xy_mps=(body.velocity_W - center.velocity_W)[:2],
+        water_velocity_center_world_mps=center.velocity_W,
+        water_acceleration_center_world_mps2=center.acceleration_W,
+        water_surface_slope_rotor_xy=water.hub_background_slope,
+        water_surface_slope_float_xy=water.section_flow.slope, water_elevation_float_m=water.section_flow.eta_m,
+        wet_fraction_sections=water.immersed.fraction, wet_volume_sections_m3=water.immersed.volume_m3,
+        wet_centroid_sections_body_m=water.immersed.centroid_B, clearance_sections_m=water.section_clearance,
+        hydro_added_inertia_6x6=np.zeros((6, 6)) if water.added_matrix is None else water.added_matrix,
+        blade_film_wetness=film_wetness if water.blade_film_enabled else np.zeros(4),
+        hull_film_mass_sections_kg=water.retained_mass, hull_film_weight_sections_N=weight,
+        hull_film_pickup_sections_N=film_force - weight,
+    )
 
 
 def _failure(error: Exception, phase: str, index: int, time_s: float) -> RunFailure:

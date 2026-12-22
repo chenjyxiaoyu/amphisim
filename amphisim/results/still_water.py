@@ -21,6 +21,7 @@ def assess_still(history, manifest):
     term_ids = resolved.get("history", manifest.get("manifest", {}).get("history", {})).get("term_ids", ())
     metrics, crossings = {}, {}
     stability = "unavailable"
+    solver_healthy = None
     if "height_local_m" in history and len(history["t"]):
         t = history["t"]
         n = len(t)
@@ -34,12 +35,13 @@ def assess_still(history, manifest):
         healthy &= (
             (abs(np.linalg.norm(history["quaternion_wxyz"], axis=1) - 1) <= 1e-9)
             & inertia_positive
-            & (~history["rpm_clipped"] & (history["rpm"] >= 0)).all(axis=1)
             & ((history["I"] >= 0) & (history["I"] <= current_limit)).all(axis=1)
             & history["bus_converged"] & (abs(history["bus_residual_V"]) < 1e-8)
             & (abs(history["solve_residual"]) <= 1e-10)
             & ((history["duty"] >= 0) & (history["duty"] <= 1)).all(axis=1)
         )
+        solver_healthy = bool(healthy.all())
+        healthy &= (~history["rpm_clipped"] & (history["rpm"] >= 0)).all(axis=1)
         checks["numerical_health"] = bool(healthy.all())
         if not checks["numerical_health"] and failure is None:
             first = int(np.flatnonzero(~healthy)[0])
@@ -184,6 +186,6 @@ def assess_still(history, manifest):
         step = manifest.get("last_valid_step")
         failure = {"check": failed, "step": step, "time_s": None if step is None else step * dt}
     return {"passed": all(checks.values()), "checks": checks, "crossings": crossings, "metrics": metrics,
-            "first_failure": failure, "rules_version": "still_water_v1", "stability": stability,
+            "first_failure": failure, "rules_version": "still_water_v1", "stability": stability, "solver_healthy": solver_healthy,
             "evidence_level": ("numerical_wave_crossing" if resolved.get("model_version") == "wave_crossing_v1"
                                else "numerical_still_water"), "warnings": []}

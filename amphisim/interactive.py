@@ -8,7 +8,10 @@ from multiprocessing import get_context
 from queue import Empty
 
 from amphisim.configuration import ScenarioResolver
-from amphisim.six_dof import execute
+from amphisim.simulation.batch import run_batch
+from amphisim.simulation.build import prepare
+from amphisim.simulation.job import execute
+from amphisim.visualization.plots import render_hover
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,6 +23,14 @@ class RunOptions:
     dt: float | None = None
     duration: float | None = None
     initial_yaw_deg: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BatchOptions:
+    run: RunOptions
+    seeds: tuple[int, ...]
+    workers: int = 1
+    resume: bool = False
 
 
 def _run_background(options, root, stop, events):
@@ -40,7 +51,24 @@ def _run_background(options, root, stop, events):
             stopping = stop.is_set()
         return stopping
 
-    return execute(options, resource_root=root, cancelled=cancelled, progress=progress)
+    if isinstance(options, BatchOptions):
+        run = options.run
+        completed = 0
+
+        def trial_progress(_):
+            nonlocal completed
+            completed += 1
+            events.put((completed, len(options.seeds)))
+
+        try:
+            summary = run_batch(run.scenario, options.seeds, run.output_dir, resource_root=root,
+                                workers=options.workers, resume=options.resume, overrides=run.overrides,
+                                cancelled=cancelled, progress=trial_progress)
+        except (ValueError, OSError) as error:
+            return 2, {"error": str(error)}
+        return 0, {**summary, "scenario": run.scenario, "output_dir": str(Path(run.output_dir).resolve()),
+                   "status": "cancelled" if cancelled() else "complete"}
+    return execute(options, resource_root=root, cancelled=cancelled, progress=progress, render=render_hover)
 
 
 class RunSession:
@@ -91,6 +119,10 @@ def main():
     scenario = tk.StringVar(value="hover")
     directory = tk.StringVar()
     status = tk.StringVar(value="Ready")
+    seeds = tk.StringVar()
+    workers = tk.IntVar(value=1)
+    resume = tk.BooleanVar()
+    completed = None
 
     ttk.Label(window, text="Scenario").grid(row=0, column=0, sticky="w")
     ttk.Combobox(window, state="readonly", textvariable=scenario,
@@ -108,6 +140,10 @@ def main():
     edit = tk.Text(window, height=12, width=62)
     edit.insert("1.0", "{}")
     edit.grid(row=3, column=0, columnspan=3, sticky="nsew")
+    ttk.Label(window, text="Batch seeds (space-separated)").grid(row=7, column=0, sticky="w")
+    ttk.Entry(window, textvariable=seeds).grid(row=7, column=1, sticky="ew")
+    ttk.Spinbox(window, from_=1, to=64, textvariable=workers, width=5).grid(row=7, column=2)
+    ttk.Checkbutton(window, text="Resume batch", variable=resume).grid(row=8, column=0, sticky="w")
     bar = ttk.Progressbar(window)
     bar.grid(row=5, column=0, columnspan=3, sticky="ew")
     ttk.Label(window, textvariable=status, wraplength=600).grid(row=6, column=0, columnspan=3, sticky="w")
@@ -121,29 +157,48 @@ def main():
     def preview():
         try:
             current = options()
-            snapshot = ScenarioResolver(root).resolve(current.scenario, overrides=current.overrides).snapshot()
+            from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+            from matplotlib.figure import Figure
+            import numpy as np
+
+            config = ScenarioResolver(root).resolve(current.scenario, overrides=current.overrides)
+            snapshot = config.snapshot()
+            model = prepare(config, root)
             popup = tk.Toplevel(window)
             popup.title(f"{current.scenario} resolved configuration and reference")
             text = tk.Text(popup, width=88, height=30)
             text.pack(fill="both", expand=True)
             text.insert("1.0", json.dumps(snapshot, indent=2, ensure_ascii=False))
             text.configure(state="disabled")
+            if model.reference is not None:
+                times = np.linspace(0, model.clock.time_s(model.clock.intervals), 151)
+                points = np.array([model.reference(t).position_W for t in times])
+                figure = Figure(figsize=(7, 2.5), layout="constrained")
+                axis = figure.add_subplot()
+                axis.plot(times, points, label=("X", "Y", "Z"))
+                axis.set(xlabel="Time (s)", ylabel="Reference (m)")
+                axis.legend()
+                canvas = FigureCanvasTkAgg(figure, master=popup)
+                canvas.draw()
+                canvas.get_tk_widget().pack(fill="both", expand=True)
         except (ValueError, OSError) as error:
             messagebox.showerror("Configuration", str(error))
 
     def poll():
+        nonlocal completed
         while True:
             try:
                 done, total = session.events.get_nowait()
             except Empty:
                 break
             bar.configure(value=done, maximum=total)
-            status.set(f"Committed step {done} / {total}")
+            status.set(f"Committed progress {done} / {total}")
         if session.active:
             window.after(50, poll)
             return
         try:
             _, report = session.future.result()
+            completed = report
             status.set(report.get("error") or f"{report['scenario']} · {report['status']} · {report['output_dir']}")
         except Exception as error:
             status.set(str(error))
@@ -151,8 +206,13 @@ def main():
 
     def run():
         try:
-            session.start(options())
-        except ValueError as error:
+            current = options()
+            if seeds.get().strip():
+                if current.output_dir is None:
+                    raise ValueError("an output directory is required for batch runs")
+                current = BatchOptions(current, tuple(map(int, seeds.get().split())), workers.get(), resume.get())
+            session.start(current)
+        except (ValueError, tk.TclError) as error:
             messagebox.showerror("Configuration", str(error))
             return
         bar.configure(value=0)
@@ -164,6 +224,29 @@ def main():
     start.grid(row=4, column=0)
     ttk.Button(window, text="Preview", command=preview).grid(row=4, column=1)
     ttk.Button(window, text="Cancel", command=session.cancel).grid(row=4, column=2)
+
+    def show_result():
+        if completed is None or not completed.get("output_dir"):
+            return
+        popup = tk.Toplevel(window)
+        popup.title("Result diagnostics")
+        text = tk.Text(popup, width=88, height=30)
+        text.pack(fill="both", expand=True)
+        text.insert("1.0", json.dumps(completed, indent=2, ensure_ascii=False))
+        text.configure(state="disabled")
+
+    def replay_result():
+        if completed is None or not completed.get("output_dir"):
+            return
+        from amphisim.visualization.replay import Replay, play
+
+        try:
+            play(Replay(completed["output_dir"]), 1., False)
+        except (ValueError, OSError) as error:
+            messagebox.showerror("Replay", str(error))
+
+    ttk.Button(window, text="Results", command=show_result).grid(row=8, column=1)
+    ttk.Button(window, text="Replay", command=replay_result).grid(row=8, column=2)
 
     def close():
         session.cancel()

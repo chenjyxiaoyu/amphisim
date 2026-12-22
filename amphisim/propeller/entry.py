@@ -69,11 +69,7 @@ def cavitation_diagnostic(params: VentilationParams, clearance_m: ArrayLike, rpm
     return Cavitation(sigma, valid, factor)
 
 
-def ventilation_target(params: VentilationParams, clearance_m: ArrayLike, wet: ArrayLike,
-                       diagnostic: Cavitation, *, radius_m: float,
-                       air_density: float, water_density: float) -> np.ndarray:
-    if not np.isfinite([air_density, water_density, radius_m]).all() or not 0 < air_density < water_density or radius_m <= 0:
-        raise ValueError("invalid ventilation density or radius")
+def ventilation_factor(params: VentilationParams, clearance_m: ArrayLike, radius_m: float):
     h = np.asarray(clearance_m)
     depth_over_diameter = np.maximum(-h, 0) / (2 * radius_m)
     if params.ventilation == "typical":
@@ -81,5 +77,14 @@ def ventilation_target(params: VentilationParams, clearance_m: ArrayLike, wet: A
                          [.1, .12, .18, .30, .45, .65, .82, .93, .99, 1])
     else:
         beta = .12 if params.ventilation == "full" else 1.0
+    return np.broadcast_to(np.asarray(beta), h.shape)
+
+
+def ventilation_target(params: VentilationParams, clearance_m: ArrayLike, wet: ArrayLike,
+                       diagnostic: Cavitation, *, radius_m: float,
+                       air_density: float, water_density: float, factor=None) -> np.ndarray:
+    if not np.isfinite([air_density, water_density, radius_m]).all() or not 0 < air_density < water_density or radius_m <= 0:
+        raise ValueError("invalid ventilation density or radius")
+    beta = ventilation_factor(params, clearance_m, radius_m) if factor is None else factor
     return np.clip(np.asarray(wet) * (water_density * beta * diagnostic.factor - air_density)
                    / (water_density - air_density), 0, 1)

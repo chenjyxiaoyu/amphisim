@@ -127,7 +127,7 @@ def fields_for(row, *, archive_kind=None):
     if "effective_duty" in row:
         fields = {**fields, **{key: value for key, value in AUXILIARY_FIELDS.items() if key in row}}
     if "cavitation_sigma_valid" in row:
-        fields = {**fields, **WET_AUXILIARY_FIELDS}
+        fields = {**fields, **{key: value for key, value in WET_AUXILIARY_FIELDS.items() if key in row}}
     if "wake_nd_height_m" in row:
         fields = {**fields, **{key: value for key, value in WAVE_AUXILIARY_FIELDS.items() if key in row}}
     return {**fields, **{key: value for key, value in CONTROL_FIELDS.items()
@@ -140,10 +140,14 @@ AUXILIARY_FIELDS = MappingProxyType({
     "reference_valid": Field("1", "controller or prescribed reference available", dtype="bool"),
     "reference_position_world_m": WET_FIELDS["reference_position_world_m"],
     "reference_velocity_world_mps": CONTROL_FIELDS["reference_velocity_world_mps"],
+    "command_rpm": Field("rpm", "nominal controller shaft speed on update", (4,)),
+    "target_thrust_N": Field("N", "adopted controller target thrust on update", (4,)),
+    "target_thrust_clipped": Field("1", "target constrained to inverse curve domain on update", (4,), "bool"),
     "effective_duty": Field("1", "shared bus effective ESC duty", (4,)),
     "current_limited": Field("1", "shared bus winding current clamp", (4,), "bool"),
 })
 WET_AUXILIARY_FIELDS = MappingProxyType({
+    "ventilation_factor": Field("1", "adopted entry ventilation multiplier", (4,)),
     "cavitation_sigma": Field("1", "rotor cavitation diagnostic", (4,)),
     "cavitation_sigma_valid": Field("1", "cavitation diagnostic validity", (4,), "bool"),
     "cavitation_factor": Field("1", "rotor cavitation diagnostic multiplier", (4,)),
@@ -180,3 +184,13 @@ WAVE_AUXILIARY_FIELDS = MappingProxyType({
     "hull_film_weight_sections_N": Field("N", "adopted retained water weight, world Z", ("section",)),
     "hull_film_pickup_sections_N": Field("N", "adopted retained water pickup force, world Z", ("section",)),
 })
+
+
+WAKE_FIELDS = {
+    "height_m": ("float64", "m", "committed downwash height"),
+    "lower_xy_m": ("float64", "m", "world coordinates of the frame's lower-left cell"),
+    "time_s": ("float64", "s", "first physical time of adoption"),
+    "dx_m": ("float64", "m", "uniform grid spacing"),
+    "sample_frame": ("int64", "1", "sample-to-committed-frame mapping"),
+    "rate_mps": ("float64", "m/s", "committed Eulerian downwash derivative"),
+}

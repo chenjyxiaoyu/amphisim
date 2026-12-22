@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 import signal
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from threading import Event
+from threading import Event, Lock
 from time import monotonic
 from types import SimpleNamespace
 
@@ -24,6 +24,8 @@ from amphisim.results.six_dof import json_ready, reserve_output_dir
 from amphisim.results.trajectory import trajectory_statistics
 from amphisim.simulation.build import prepare
 from amphisim.simulation.job import execute
+
+_SPAWN_ENVIRONMENT_LOCK = Lock()
 
 OUTCOMES = ("success", "unstable", "diverged", "insufficient_observation", "incomplete",
             "program_error", "io_error")
@@ -41,12 +43,12 @@ def classify_trial(config, assessment):
         if phase == "step" and kind in {"StepError", "FloatingPointError", "LinAlgError", "OverflowError", "BusSolveError", "ShaftSolveError"}:
             return "diverged"
         return "program_error"
-    if not assessment["checks"].get("numerical_health", False):
+    if not assessment.get("solver_healthy", assessment["checks"].get("numerical_health", False)):
         return "diverged"
     stability = assessment.get("stability")
     if stability in {"insufficient_window", "unavailable", None}:
         return "insufficient_observation"
-    return "success" if assessment["passed"] else "unstable"
+    return "success" if stability == "passed" and assessment["checks"]["numerical_health"] else "unstable"
 
 
 def _wilson(success, total):
@@ -57,7 +59,8 @@ def _wilson(success, total):
     denominator = 1 + z*z / total
     center = (p + z*z / (2 * total)) / denominator
     radius = z * sqrt(p * (1 - p) / total + z*z / (4 * total**2)) / denominator
-    return [max(0., center - radius), min(1., center + radius)]
+    return [0. if success == 0 else max(0., center - radius),
+            1. if success == total else min(1., center + radius)]
 
 
 def summarize(rows):
@@ -105,27 +108,49 @@ class Trial:
         return {"number": self.number, "seed": self.seed, "outcome": outcome, **details}
 
 
-def _run_trial(trial, directory, root, scenario, patch, stop_file, cancelled=None):
+def _matches_trial(meta, trial, plan):
+    snapshot = meta["resolved_config"]
+    expected = plan["resolved"]
+    environment = snapshot["environment"]
+    actual_surface = {key: value for key, value in environment["water_surface"].items() if key != "seed"}
+    expected_surface = {key: value for key, value in expected["environment"]["water_surface"].items() if key != "seed"}
+    actual_scenario = {key: value for key, value in snapshot["scenario"].items() if key != "wave_seed"}
+    return (
+        meta["scenario_id"] == plan["scenario"]
+        and snapshot["requested"]["overrides"] == {**plan["overrides"], "wave_seed": trial.seed}
+        and environment["water_surface"].get("seed") == trial.seed
+        and snapshot["background_wave"].get("seed") == trial.seed
+        and actual_scenario == expected["scenario"]
+        and {**environment, "water_surface": actual_surface} == {**expected["environment"], "water_surface": expected_surface}
+        and all(snapshot[key] == expected[key] for key in ("vehicle", "propulsion", "controller", "effective_models", "static_table"))
+    )
+
+
+def _run_trial(trial, directory, root, plan, stop_file, cancelled=None):
     def stop():
         return stop_file.exists() or (cancelled is not None and cancelled())
 
     try:
         with TemporaryDirectory(prefix=".trial-", dir=directory) as tmp:
             staged = Path(tmp) / trial.name
-            options = SimpleNamespace(scenario=scenario, overrides={**patch, "wave_seed": trial.seed},
+            options = SimpleNamespace(scenario=plan["scenario"], overrides={**plan["overrides"], "wave_seed": trial.seed},
                                       dt=None, duration=None, initial_yaw_deg=None, config_overrides=None,
                                       output_dir=str(staged))
             _, outcome = execute(options, resource_root=root, cancelled=stop)
             if outcome["status"] == "cancelled" or (stop() and outcome["status"] != "complete"):
                 return trial.row("incomplete")
             if outcome["status"] == "parameter_error":
-                return trial.row("program_error", error=outcome["error"])
+                return trial.row("io_error" if outcome.get("io_error") else "program_error", error=outcome["error"])
             meta = json.loads((staged / "config.json").read_text())
             if (staged / "failure.json").exists():
                 meta = json.loads((staged / "failure.json").read_text())["config"]
+            if not _matches_trial(meta, trial, plan):
+                return trial.row("program_error", error="resolved trial inputs differ from the batch plan")
             row = trial.row(classify_trial(meta, outcome), status=meta["status"],
                             stability=outcome.get("stability"), checks=outcome.get("checks"),
                             failure=meta.get("failure"), peak_rss_bytes=meta["runtime"]["peak_rss_bytes"])
+            if row["outcome"] in {"io_error", "program_error"}:
+                return row
             _json(staged / "trial.json", row)
             staged.rename(directory / trial.name)
             return row
@@ -145,15 +170,15 @@ def _committed(directory, trial, plan):
     meta = json.loads((path / "config.json").read_text())
     if (path / "failure.json").exists():
         meta = json.loads((path / "failure.json").read_text())["config"]
-    expected = {**plan["overrides"], "wave_seed": trial.seed}
     if (row["number"] != trial.number or row["seed"] != trial.seed or row["outcome"] not in OUTCOMES
-        or row["status"] != meta["status"] or meta["scenario_id"] != plan["scenario"]
-        or meta["resolved_config"]["requested"]["overrides"] != expected):
+        or row["status"] != meta["status"] or not _matches_trial(meta, trial, plan)):
         raise ValueError(f"trial metadata disagrees with plan: {trial.name}")
     if meta["status"] == "complete":
         archive = open_archive(path)
         if classify_trial(archive.config, archive.assessment) != row["outcome"]:
             raise ValueError(f"trial outcome disagrees with archive: {trial.name}")
+    if row["outcome"] in {"io_error", "program_error", "incomplete"}:
+        raise ValueError(f"unexpected uncommitted trial directory: {trial.name}")
     return row
 
 
@@ -172,7 +197,7 @@ def _publish(directory, rows, performance):
 
 
 def _statistics(directory, rows, snapshot):
-    clock, paths, numbers = None, [], []
+    clock, reference, paths, numbers = None, None, [], []
     for row in rows:
         if row["outcome"] not in {"success", "unstable", "insufficient_observation"}:
             continue
@@ -183,6 +208,8 @@ def _statistics(directory, rows, snapshot):
         if clock is not None and not np.array_equal(clock, h["t"]):
             raise ValueError("committed trajectories disagree on the sample clock")
         clock = h["t"]
+        if reference is None:
+            reference = h.get("reference_position_world_m")
         paths.append(h["position_world_m"])
         numbers.append(row["number"])
     path = directory / "trajectory_statistics.npz"
@@ -190,7 +217,11 @@ def _statistics(directory, rows, snapshot):
         scenario = snapshot["scenario"]
         ref = scenario["reference"]
         xy = scenario["initial_position_xy_m"]
-        data = trajectory_statistics(clock, paths, [*xy, ref["initial_z_m"]], [*xy, ref["target_z_m"]])
+        start = [*xy, ref["initial_z_m"]]
+        end = [*xy, ref["target_z_m"]]
+        if reference is not None and snapshot["scenario"]["reference"]["reference_mode"] == "inclined":
+            start, end = reference[0], reference[-1]
+        data = trajectory_statistics(clock, paths, start, end)
         _atomic(path, lambda stream: np.savez(stream, trial_numbers=numbers, **data), binary=True)
     else:
         path.unlink(missing_ok=True)
@@ -208,19 +239,37 @@ def _resident_bytes(processes):
     return total
 
 
-def _worker_limit(requested, snapshot):
+def _worker_limit(requested, model, level):
     if type(requested) is not int or requested < 1:
         raise ValueError("workers must be a positive integer")
     limit = min(requested, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1)
     try:
         available_kib = next(int(line.split()[1]) for line in Path("/proc/meminfo").read_text().splitlines()
                              if line.startswith("MemAvailable:"))
-        timing = snapshot["scenario"]["timing"]
-        estimate = 128 * 1024**2 + round(timing["duration_s"] / timing["dt_s"]) * 4096
-        limit = min(limit, max(1, (available_kib * 1024 - _resident_bytes([os.getpid()]) - 128 * 1024**2) // estimate))
+        relative_cgroup = next((line.split("::", 1)[1] for line in Path("/proc/self/cgroup").read_text().splitlines()
+                                if line.startswith("0::")), "/")
+        group = Path("/sys/fs/cgroup") / relative_cgroup.lstrip("/")
+        available = available_kib * 1024
+        try:
+            maximum = (group / "memory.max").read_text().strip()
+            if maximum != "max":
+                available = min(available, int(maximum) - int((group / "memory.current").read_text()))
+        except OSError:
+            pass
+        estimate = 128 * 1024**2 + (model.clock.intervals + 1) * 8192
+        water = None if model.wet_step is None else model.wet_step.water
+        if level == "full" and water is not None and water.grid is not None:
+            frames = model.clock.intervals // model.clock.wake_stride + 1
+            estimate += frames * water.grid.damping.size * 16
+        limit = min(limit, max(1, (available - _resident_bytes([os.getpid()]) - 128 * 1024**2) // estimate))
     except (OSError, StopIteration, ValueError):
         pass
     return limit
+
+def _initialize_worker():
+    # The parent owns cancellation and signals each active run at a commit boundary.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
 
 def _parallel(pending, args, limit, cancelled, accept, performance):
@@ -230,7 +279,7 @@ def _parallel(pending, args, limit, cancelled, accept, performance):
     stop_file = args[-1]
     queue = iter(pending)
     try:
-        with ProcessPoolExecutor(limit, mp_context=get_context("spawn")) as pool:
+        with ProcessPoolExecutor(limit, mp_context=get_context("spawn"), initializer=_initialize_worker) as pool:
             futures = {}
             exhausted = False
             try:
@@ -257,6 +306,10 @@ def _parallel(pending, args, limit, cancelled, accept, performance):
                         trial = futures.pop(future)
                         try:
                             row = future.result()
+                        except KeyboardInterrupt:
+                            if not cancelled():
+                                raise
+                            row = trial.row("incomplete")
                         except Exception as error:
                             row = trial.row("program_error", error=str(error))
                         accept(row)
@@ -287,9 +340,10 @@ def run_batch(scenario, seeds, output, *, resource_root, workers=1, resume=False
     if (snapshot["scenario"]["crossing"] not in {"entry", "exit"} or surface["mode"] not in {"random", "spectrum"}
         or "components" in surface or height <= 0):
         raise ValueError("batch requires an entry or exit scenario with positive, generated random or spectrum waves")
+    model = prepare(config, root)
     plan = {"schema_version": 1, "scenario": scenario, "seeds": list(seeds),
-            "overrides": patch, "resolved": prepare(config, root).manifest()}
-    limit = min(len(seeds), _worker_limit(workers, snapshot))
+            "overrides": patch, "resolved": model.manifest()}
+    limit = min(len(seeds), _worker_limit(workers, model, patch["recording"]["level"]))
     if resume:
         if not str(output).strip() or Path(output).is_symlink():
             raise ValueError("unsafe batch output directory")
@@ -330,7 +384,7 @@ def _schedule(directory, plan, root, snapshot, limit, cancelled, progress):
             progress(row)
 
     _publish(directory, rows, performance)
-    args = (directory, root, plan["scenario"], plan["overrides"], stop_file)
+    args = (directory, root, plan, stop_file)
     try:
         if limit == 1:
             for trial in pending:
@@ -344,7 +398,8 @@ def _schedule(directory, plan, root, snapshot, limit, cancelled, progress):
                 )
                 accept(row)
         elif pending:
-            _parallel(pending, args, limit, cancelled, accept, performance)
+            with _SPAWN_ENVIRONMENT_LOCK:
+                _parallel(pending, args, limit, cancelled, accept, performance)
     finally:
         stop_file.unlink(missing_ok=True)
     performance["trajectory_reads"] = _statistics(directory, rows, snapshot)

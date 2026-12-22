@@ -7,7 +7,7 @@ from statistics import median
 import numpy as np
 
 from amphisim.propeller.entry import (Cavitation, VentilationParams, cavitation_diagnostic,
-                                     density_target, ventilation_target, wet_fraction)
+                                     density_target, ventilation_factor, ventilation_target, wet_fraction)
 from amphisim.propeller.exit import ExitCurve
 
 if TYPE_CHECKING:
@@ -119,6 +119,7 @@ class TransitionLoads:
     rpm_clipped: np.ndarray
     entry_outside: np.ndarray
     cavitation: Cavitation | None
+    ventilation: np.ndarray | None = None
 
 
 def evaluate(
@@ -141,6 +142,7 @@ def evaluate(
     exit_weight, fr, outside = curve.target(exit_h, ref, radius_m=radius, gravity_mps2=gravity_mps2,
                                             band_m=band, strategy=strategy)
     diagnostic = None
+    beta = None
     if ventilation is None:
         entry, entry_outside = density_target(h, radius, band, propeller.air_density_kg_m3, propeller.water_density_kg_m3)
     else:
@@ -148,8 +150,10 @@ def evaluate(
         wet = np.where(state == "dry", 0, wet_fraction(diagnostic_h, band))
         diagnostic = cavitation_diagnostic(ventilation, diagnostic_h, rpm, wet, radius_m=radius,
                                            gravity_mps2=gravity_mps2, water_density=propeller.water_density_kg_m3)
+        beta = ventilation_factor(ventilation, h, radius)
         entry = ventilation_target(ventilation, h, wet, diagnostic, radius_m=radius,
-                                   air_density=propeller.air_density_kg_m3, water_density=propeller.water_density_kg_m3)
+                                   air_density=propeller.air_density_kg_m3, water_density=propeller.water_density_kg_m3, factor=beta)
+        beta = np.where(state == "entering", beta, 1.)
         entry_outside = np.zeros_like(rpm, dtype=bool)
     scalar = np.where(state == "submerged", 1.0, np.where(state == "dry", 0.0, wet_fraction(h, band)))
     scalar = np.where(state == "entering", entry, scalar)
@@ -178,7 +182,7 @@ def evaluate(
     return TransitionLoads(air.T_N + used[..., 0] * (water.T_N - air.T_N),
                            air.Q_Nm + used[..., 1] * (water.Q_Nm - air.Q_Nm),
                            target, used, next_weight, fr, outside, air.rpm_clipped,
-                           entry_outside & (state == "entering"), diagnostic)
+                           entry_outside & (state == "entering"), diagnostic, beta)
 
 
 def vortex_targets(reference_rpm, background_clearance, detection_clearance, *, radius, band,

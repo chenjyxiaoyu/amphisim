@@ -29,6 +29,7 @@ class AirCommand:
     yaw_degenerate: bool = False
     candidate_bus_V: float = 0.
     candidate_current_A: np.ndarray | None = None
+    target_thrust_clipped: np.ndarray | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,7 +79,8 @@ class AirCommandMap:
                 else:
                     lo, adopted, solution = scale, trial, feasible
         rpm, duty = solution
-        return AirCommand(constant_array(duty), adopted, rpm, adopted != requested)
+        return AirCommand(constant_array(duty), adopted, rpm, adopted != requested,
+                          target_thrust_clipped=target != requested)
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,4 +151,5 @@ class PriorityCommandMap:
         limited = ((duty < 0.) | (duty > 1.) |
                    (stage > 0 or not np.allclose(achieved, requested, atol=1e-7, rtol=0)))
         return AirCommand(constant_array(np.clip(duty, 0., 1.)), target, rpm, limited, requested, achieved, limits,
-                          stage, degenerate, bus, current)
+                          stage, degenerate, bus, current,
+                          (target < thrust[:, 0]) | (target > thrust[:, -1]))

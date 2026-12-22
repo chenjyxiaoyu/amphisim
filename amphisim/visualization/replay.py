@@ -10,7 +10,7 @@ from amphisim.vehicle.geometry import replay_pose
 from amphisim.environment.spectrum import Components
 from amphisim.environment.wake_grid import depression
 from amphisim.environment.water_surface import LinearWaves, StillWater
-from amphisim.results.reader import open_archive, open_wake_grid
+from amphisim.results.reader import open_archive
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,10 +51,7 @@ class Replay:
         self.surface = (LinearWaves(Components.from_fixed(waves), env["gravity_mps2"])
                         if isinstance(waves, dict) and "omega_radps" in waves
                         else StillWater(env["water_surface"].get("height_m", 0.)))
-        if resolved.get("wake_clock", {}).get("active") or "wake_grid" in meta:
-            self.wake = open_wake_grid(directory, archive=self.archive)
-        else:
-            self.wake = None
+        self.wake = self.archive.wake
 
     def frame(self, time_s):
         if not np.isfinite(time_s) or not self.time[0] <= time_s <= self.time[-1]:
@@ -97,7 +94,7 @@ class Replay:
         return eta
 
 
-def draw(axes, replay, time_s, *, top=False, follow=True, hide_actual=False):
+def draw(axes, replay, time_s, *, top=False, follow=True, hide_actual=False, section=False, perspective=True):
     frame = replay.frame(time_s)
     axes.clear()
     center = frame.position_m if follow else replay.history["position_world_m"].mean(axis=0)
@@ -105,6 +102,9 @@ def draw(axes, replay, time_s, *, top=False, follow=True, hide_actual=False):
     x, y = np.meshgrid(*(np.linspace(center[i] - span, center[i] + span, 29) for i in range(2)))
     if replay.archive.config["archive_kind"] != "dry_hover_core_v1":
         axes.plot_surface(x, y, replay.elevation(frame, np.stack((x, y), axis=-1)), color="steelblue", alpha=.45)
+        if section:
+            line = np.column_stack((x[0], np.full(x.shape[1], frame.position_m[1])))
+            axes.plot(*line.T, replay.elevation(frame, line), color="navy", linewidth=2.5)
     position = frame.position_m
     path = replay.history["position_world_m"]
     if not hide_actual:
@@ -123,6 +123,7 @@ def draw(axes, replay, time_s, *, top=False, follow=True, hide_actual=False):
     axes.set(xlim=(center[0]-span, center[0]+span), ylim=(center[1]-span, center[1]+span),
              zlim=(min(0., center[2])-span, max(0., center[2])+span),
              xlabel="X (m)", ylabel="Y (m)", zlabel="Z (m)", title=f"{time_s:.3f} s")
+    axes.set_proj_type("persp" if perspective else "ortho")
     axes.view_init(90 if top else 25, -60)
 
 
@@ -217,10 +218,12 @@ def play(replay, speed, hide_actual):
     button = Button(fig.add_axes((.01, .06, .14, .055)), "Play/Pause")
     timer = fig.canvas.new_timer(interval=40)
     playing = False
-    top, follow = False, True
+    top, follow, section, perspective = False, True, False, True
+    fig.suptitle("Space play/pause · C first crossing · T top · F follow · S section · P projection", fontsize=9)
 
     def redraw(value):
-        draw(axis, replay, min(value, replay.time[-1]), top=top, follow=follow, hide_actual=hide_actual)
+        draw(axis, replay, min(value, replay.time[-1]), top=top, follow=follow, hide_actual=hide_actual,
+             section=section, perspective=perspective)
         fig.canvas.draw_idle()
 
     def toggle(_):
@@ -232,13 +235,17 @@ def play(replay, speed, hide_actual):
             slider.set_val(min(replay.time[-1], slider.val + .04 * rate.val))
 
     def key(event):
-        nonlocal top, follow
+        nonlocal top, follow, section, perspective
         if event.key == " ":
             toggle(event)
         elif event.key == "t":
             top = not top
         elif event.key == "f":
             follow = not follow
+        elif event.key == "s":
+            section = not section
+        elif event.key == "p":
+            perspective = not perspective
         elif event.key == "c":
             local = replay.archive.assessment["crossings"].get("local", {})
             times = [item["time_s"] for events in local.values() for item in events]

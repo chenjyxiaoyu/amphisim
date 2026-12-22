@@ -8,7 +8,7 @@ from amphisim.results.schema import Field
 INVENTORY = {
     't': Field('s', "unavailable", (), 'float64', 'sample'),
     'position_world_m': Field('m', "unavailable", (3,), 'float64', 'sample'),
-    'velocity_world_mps': Field('1', "unavailable", (3,), 'float64', 'sample'),
+    'velocity_world_mps': Field('m/s', "unavailable", (3,), 'float64', 'sample'),
     'quaternion_wxyz': Field('1', "unavailable", (4,), 'float64', 'sample'),
     'omega_body_radps': Field('rad/s', "unavailable", (3,), 'float64', 'sample'),
     'roll_pitch_yaw_rad': Field('rad', "unavailable", (3,), 'float64', 'sample'),
@@ -140,7 +140,7 @@ NEUTRAL_MULTIPLIERS = {"cavitation_factor", "ventilation_factor", "near_water_th
 ALIASES = {
     "recovering_attitude": "recovering", "available_thrust_N": "command_thrust_limit_N",
     "ambient_clearance_m": "height_background_m", "detection_clearance_m": "height_detection_m",
-    "wake_frame": "wake_frame_step", "command_rpm": "command_target_rpm", "wetRefRPM": "wet_reference_rpm",
+    "command_rpm": "command_target_rpm", "wetRefRPM": "wet_reference_rpm",
     "exit_fr_outside_history": "exit_fr_outside", "near_water_thrust_delta_N": "near_thrust_N",
     "near_water_torque_delta_Nm": "near_torque_Nm", "near_water_extrapolated": "near_outside",
     "target_thrust_N": "command_target_thrust_N", "carried_water_mass_kg": "carried_water_kg",
@@ -163,16 +163,25 @@ def inventory_columns(history, metadata):
             raise ValueError(f"inventory {name}: incompatible shape {values.shape}")
         columns[name] = values.astype(field.dtype, copy=False)
         manifest[name] = {"axis": field.axis, "shape": list(values.shape), "dtype": field.dtype,
-                          "unit": field.unit, "source": source, "validity": validity}
+                          "unit": field.unit, "source": source, "validity": validity,
+                          "time_semantics": "interval starting at t[k]" if field.axis == "interval" else "at t[k]"}
 
+    sectional = metadata["resolved_config"]["scenario"]["hull_hydro_model"] == "sectional"
     for name in INVENTORY:
-        source = ALIASES.get(name, name)
-        if source in h:
-            validity = {"cavitation_sigma": "cavitation_sigma_valid", "wetRefRPM": "ref_valid",
+        source = name if name in h else ALIASES.get(name, name)
+        if source in h and (name != "hydro_added_inertia_6x6" or sectional):
+            validity = {"reference_position_world_m": "reference_valid" if "reference_valid" in h else "recorded",
+                        "reference_velocity_world_mps": "reference_valid" if "reference_valid" in h else "recorded",
+                        "cavitation_sigma": "cavitation_sigma_valid", "wetRefRPM": "ref_valid",
                         "command_rpm": "control_updated", "target_thrust_N": "control_updated",
+                        "target_thrust_clipped": "control_updated",
                         "horizontal_force_demand_world_N": "control_updated",
                         "available_thrust_N": "control_updated"}.get(name, "recorded")
             put(name, h[source], descriptors[source]["source"], validity)
+    if "wake_frame_step" in h:
+        stride = metadata["resolved_config"]["wake_clock"]["stride"]
+        frame = h["wake_frame_step"]
+        put("wake_frame", np.where(frame < 0, -1, frame // stride), "committed frame step divided by wake stride")
     if "height_local_m" in h:
         put("height", h["height_local_m"], "height_local_m")
     q = h["quaternion_wxyz"]
@@ -186,7 +195,8 @@ def inventory_columns(history, metadata):
     for name, source in (("z", "position_world_m"), ("v", "velocity_world_mps"),
                          ("refZ", "reference_position_world_m"), ("refV", "reference_velocity_world_mps")):
         if source in h:
-            put(name, h[source][:, 2], f"{source}[:, 2]")
+            put(name, h[source][:, 2], f"{source}[:, 2]",
+                "reference_valid" if name.startswith("ref") and "reference_valid" in h else "recorded")
     if "weight_target" in h:
         for tag, column in (("thrust", 0), ("torque", 1)):
             put(f"{tag}_water_target", h["weight_target"][:, :, column], "weight_target")
@@ -257,7 +267,7 @@ def inventory_columns(history, metadata):
             if name == "buoyancyN" and "buoyancy.central" in terms:
                 channel[:, 0] = force[:, terms.index("buoyancy.central")]
             put(name, channel[:, :, 2] if name == "buoyancyN" else channel, f"adopted {prefix} section terms")
-    if metadata["resolved_config"]["scenario"]["hull_hydro_model"] == "sectional":
+    if sectional:
         for kind in ("drag", "excitation", "transport"):
             vectors = group(f"{kind}.sectional.")
             put(f"hydro_{kind}_generalized", np.column_stack(vectors), f"adopted {kind}.sectional terms")

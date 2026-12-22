@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import subprocess
 from shutil import move, copytree
 from tempfile import TemporaryDirectory
 import unittest
@@ -41,7 +42,12 @@ class ArchiveToolingTests(unittest.TestCase):
                 paths[level] = destination
             move(inputs, root / "inputs-moved")
             full, trajectory, summary = [open_archive(path) for path in paths.values()]
-            self.assertEqual(len(full.config["manifest"]["inventory"]), 125)
+            inventory = full.config["manifest"]["inventory"]
+            self.assertEqual(len(inventory), 125)
+            self.assertEqual(inventory["velocity_world_mps"]["unit"], "m/s")
+            self.assertEqual(inventory["reference_velocity_world_mps"]["unit"], "m/s")
+            self.assertEqual(inventory["air_rpm_outside_history"]["validity"], "unavailable")
+            self.assertEqual(inventory["cavitation_sigma"]["validity"], "cavitation_sigma_valid")
             self.assertEqual(full.history["step_actual_acceleration_world_mps2"].shape, (50, 3))
             np.testing.assert_array_equal(full.history["z"], trajectory.history["position_world_m"][:, 2])
             self.assertEqual(summary.capabilities, {"assessment"})
@@ -67,25 +73,37 @@ class ArchiveToolingTests(unittest.TestCase):
             times = export_video(replay, video, fps=20, views=True)
             self.assertEqual(times.tolist(), [0., .05])
             with self.subTest("video decoded"):
-                frames = imageio_ffmpeg.read_frames(str(video), pix_fmt="rgb24")
-                try:
-                    metadata = next(frames)
-                    decoded = list(frames)
-                finally:
-                    frames.close()
-                self.assertAlmostEqual(metadata["duration"], .1)
-                self.assertEqual(len(decoded), 2)
-                self.assertNotEqual(decoded[0], decoded[-1])
+                metadata = subprocess.run(
+                    [imageio_ffmpeg.get_ffmpeg_exe(), "-i", str(video), "-f", "null", "-"],
+                    check=True, capture_output=True, text=True,
+                )
+                self.assertIn("Duration: 00:00:00.10", metadata.stderr)
+                frames = subprocess.run(
+                    [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-i", str(video),
+                     "-pix_fmt", "rgb24", "-f", "rawvideo", "-"],
+                    check=True, capture_output=True,
+                ).stdout
+                size = 1000 * 500 * 3
+                self.assertEqual(len(frames), size * 2)
+                self.assertNotEqual(frames[:size], frames[size:])
             self.corrupt(paths["full"])
 
     def corrupt(self, directory):
         wake = directory / "wake_grid.npz"
         with np.load(wake, allow_pickle=False) as archive:
             data = dict(archive)
+        missing = directory / "wake-offline.npz"
+        wake.rename(missing)
+        try:
+            with self.assertRaisesRegex(ValueError, "wake grid"):
+                open_archive(directory)
+        finally:
+            missing.rename(wake)
         data["sample_frame"][9] = 1
         np.savez(wake, **data)
         with self.assertRaisesRegex(ValueError, "wake (mapping|frame axes)"):
             open_wake_grid(directory)
+        np.savez(wake, **{**data, "sample_frame": np.arange(51) // 10})
         history = directory / "history.npz"
         with np.load(history, allow_pickle=False) as archive:
             data = dict(archive)
@@ -99,6 +117,24 @@ class ArchiveToolingTests(unittest.TestCase):
         config.write_text(json.dumps(metadata))
         with self.assertRaisesRegex(ValueError, "unsupported archive schema"):
             open_archive(directory)
+
+    def test_wave_cancel_between_final_sample_and_publication(self):
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / "archive"
+            checks = 0
+
+            def stop():
+                nonlocal checks
+                checks += 1
+                return checks > 51
+
+            _, result = execute(RunOptions("spectrum_coupled_exit", str(output), WAVE),
+                                resource_root=ROOT, cancelled=stop)
+            self.assertEqual(result["status"], "cancelled")
+            self.assertEqual(result["last_valid_step"], 50)
+            self.assertTrue((output / "partial_history.npz").is_file())
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                open_archive(output)
 
     def test_interactive_matches_cli_and_restart_discards_old_state(self):
         with TemporaryDirectory() as tmp:

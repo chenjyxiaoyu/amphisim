@@ -21,6 +21,7 @@ from amphisim.simulation.run import simulate
 
 def _metadata(model, result) -> dict:
     resolved = model.manifest()
+    resolved["rotor_ids"] = list(model.geometry.rotor_ids)
     scenario = resolved["scenario"]
     trim = result.trim
     manifest = result.manifest.copy()
@@ -106,7 +107,7 @@ def execute(options, *, resource_root: Path, cancelled, progress=None, render=No
             restore(model, checkpoint)
         directory = reserve_output_dir(options.output_dir, _default_path(model))
     except (ValueError, OSError) as error:
-        return 2, {**summary, "status": "parameter_error", "error": str(error)}
+        return 2, {**summary, "status": "parameter_error", "error": str(error), "error_type": type(error).__name__, "io_error": isinstance(error, OSError)}
 
     summary["output_dir"] = str(directory)
     with TemporaryDirectory(dir=directory) as tmp:
@@ -149,7 +150,7 @@ def _run_and_publish(model, checkpoint, directory, scratch, summary, cancelled, 
             wake_archive = None
             if writer is not None:
                 save_frame(result.initial_checkpoint)
-                meta["wake_grid"] = {"file": "wake_grid.npz", "frames": writer.count, "dx_m": grid.dx}
+                meta["wake_grid"] = writer.describe(len(history["t"]))
                 wake_archive = writer.finish(history)
             write_archive(directory, meta, history, report, cancelled=cancelled,
                           render=render if plots else None, diagnostics=diagnostics, wake_archive=wake_archive)

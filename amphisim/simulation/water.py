@@ -8,9 +8,9 @@ import numpy as np
 from amphisim.core.types import LoadTerms, relax
 from amphisim.environment.local_surface import sample as surface_sample
 from amphisim.environment.wake_grid import WakeGrid, depression
-from amphisim.environment.water_surface import LinearWaves, StillWater
+from amphisim.environment.water_surface import LinearWaves, StillWater, SurfaceSample
 from amphisim.hydrodynamics.added_inertia import Sectional
-from amphisim.hydrodynamics.buoyancy import distributed_terms, immerse
+from amphisim.hydrodynamics.buoyancy import WetGeometry, distributed_terms, immerse
 from amphisim.hydrodynamics.hull_film import RetainedWater
 from amphisim.hydrodynamics.hull_loads import CentralLoads, assemble_wet_hull
 from amphisim.propeller import blade_film, near_water
@@ -65,7 +65,22 @@ class WaterStep:
     pickup: np.ndarray
     frame_correction: np.ndarray
     near: near_water.NearWaterLoads
-    archive_channels: dict
+    center_flow: SurfaceSample
+    center_local_eta: float
+    hub_background_slope: np.ndarray
+    section_flow: SurfaceSample
+    immersed: WetGeometry
+    section_clearance: np.ndarray
+    width: np.ndarray
+    vortex_width: float
+    vortex_equilibrium: np.ndarray
+    vortex_reference: np.ndarray | float
+    air_thrust: np.ndarray
+    air_torque: np.ndarray
+    retained_mass: np.ndarray
+    gravity: float
+    density: float
+    blade_film_enabled: bool
 
 
 def sample(model, state, points, rpm, time_s, advance):
@@ -171,9 +186,10 @@ def sample(model, state, points, rpm, time_s, advance):
     hull_rates = clearance_rate[4:].copy()
     if water.background_rate and previous.section_clearance is not None:
         hull_rates[1:] = (section_clearance - previous.section_clearance) / dt
+    center_flow = background.at(end_disk)
     hull, terms, added, carried, pickup = assemble_wet_hull(
         binding.hull, wet, ids, rotation=rotation, body=body, clearance=local[end_disk],
-        clearance_rate=hull_rates, center_flow=background.at(end_disk), wet_flow=wet_flow,
+        clearance_rate=hull_rates, center_flow=center_flow, wet_flow=wet_flow,
         previous_fraction=state.hull_fraction, previous_section_fraction=previous.fractions,
         previous_carried=previous.carried, sectional=water.sectional, distributed=water.distributed_pressure,
         retained=water.retained, empirical=binding.empirical_film, section_arms=model.displacement.centers_B,
@@ -181,34 +197,8 @@ def sample(model, state, points, rpm, time_s, advance):
     candidate = MediumState(frame, rotor.next_weight, relax(previous.wake_depth, head, dt, tau_wake), head,
                             relax(previous.vortex_depth, target, dt, tau_vortex), target, wet.fraction, carried,
                             film.next_wetness, section_clearance) if advance else previous
-    center_flow = background.at(end_disk)
-    retained_terms = next((term for term in terms if term.ids[0].startswith("hull_film.retained.")), None)
-    weight = -carried * gravity
-    film_force = np.zeros_like(weight) if retained_terms is None else retained_terms.force_W[:, 2]
-    channels = dict(
-        wake_pit_depth_m=np.maximum(detect[:4] - h0, 0.),
-        vortex_width_m=np.full(4, .5 * radius if vortex is not None else 0.),
-        air_wake_force_N=head * (np.pi * width**2 * density * gravity),
-        near_water_thrust_gain=1 + np.divide(near.thrust_increment_N, air.T_N, out=np.zeros(4), where=air.T_N != 0),
-        near_water_torque_gain=1 + np.divide(near.torque_increment_Nm, air.Q_Nm, out=np.zeros(4), where=air.Q_Nm != 0),
-        wake_width_m=width, wake_nd_height_m=h0 - detect[:4], vortex_target_depth_m=target,
-        analytic_wake_depth_m=previous.wake_depth,
-        vortex_reference_depth_m=np.broadcast_to(d_ref, (4,)), local_water_elevation_center_m=layers.local.eta_m[end_disk],
-        water_elevation_center_m=center_flow.eta_m,
-        water_elevation_rate_along_path_mps=center_flow.eta_rate_mps + center_flow.slope @ body.velocity_W[:2],
-        water_surface_slope_center_xy=center_flow.slope,
-        water_relative_velocity_center_xy_mps=(body.velocity_W - center_flow.velocity_W)[:2],
-        water_velocity_center_world_mps=center_flow.velocity_W,
-        water_acceleration_center_world_mps2=center_flow.acceleration_W,
-        water_surface_slope_rotor_xy=background.slope[:4],
-        water_surface_slope_float_xy=background.slope[section], water_elevation_float_m=background.eta_m[section],
-        wet_fraction_sections=wet.fraction, wet_volume_sections_m3=wet.volume_m3,
-        wet_centroid_sections_body_m=wet.centroid_B, clearance_sections_m=section_clearance,
-        hydro_added_inertia_6x6=np.zeros((6, 6)) if added is None else added,
-        blade_film_wetness=(np.zeros(4) if water.blade.thickness_m == 0 else
-                            disk.wet_fraction if previous.film_wetness is None else previous.film_wetness),
-        hull_film_mass_sections_kg=carried, hull_film_weight_sections_N=weight,
-        hull_film_pickup_sections_N=film_force - weight,
-    )
     return WaterStep(rotor, disk, directions, buoyancy, hull, terms, added, float(carried.sum()), candidate,
-                     h0, detect[:4], h, clearance_rate[:4], head, film, pickup, correction, near, channels)
+                     h0, detect[:4], h, clearance_rate[:4], head, film, pickup, correction, near,
+                     center_flow, layers.local.eta_m[end_disk], background.slope[:4], background.at(section),
+                     wet, section_clearance, width, .5 * radius if vortex is not None else 0., target, d_ref,
+                     air.T_N, air.Q_Nm, carried, gravity, density, water.blade.thickness_m != 0)
