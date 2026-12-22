@@ -58,13 +58,22 @@ def metrics(history, acceptance, ids, direction):
             impulses[f"{rotor}.{surface}.{sign}.{n}.{channel}"] = impulse(
                 t,history[channel][:,ids.index(rotor)],center)
     v = history["velocity_world_mps"][:, 2]
+    interval_velocity = v[:-1] - v[:-1].mean()
+    spectral_power = abs(np.fft.rfft(interval_velocity) / len(interval_velocity))**2
+    spectral_power[1:len(spectral_power)-(len(interval_velocity)%2 == 0)] *= 2
+    frequency = np.fft.rfftfreq(len(interval_velocity),t[1]-t[0])
+    bands = {name: float(spectral_power[mask].sum()) for name, mask in
+             (("below_1Hz",frequency<1),("1_to_5Hz",(frequency>=1)&(frequency<5)),("above_5Hz",frequency>=5))}
+    ticks = np.flatnonzero(history["control_updated"])
+    saturation = np.any(history["command_limited"][ticks],axis=1)
+    held_s = np.diff(np.r_[t[ticks],t[-1]])
     return {"position_m": pos[-1], "quaternion_wxyz": history["quaternion_wxyz"][-1],
             "minimum_vertical_velocity_mps": float(v.min()), "peak_tilt_deg": float(tilt.max()),
             "near_tangencies": near_tangencies, "peak_tilt_time_s": t[tilt.argmax()], "crossings": acceptance["crossings"], "impulses": impulses,
             "peaks": {key: dict(zip(ids, np.max(np.abs(history[key]), axis=0))) for key in ("T", "Q", "I")},
             "peak_times_s": {key: dict(zip(ids, t[np.argmax(np.abs(history[key]), axis=0)])) for key in ("T","Q","I")},
-            "saturated_s": float(np.sum(np.diff(t)*np.any(history["command_limited"][:-1], axis=1))),
-            "vertical_velocity_fluctuation_energy_m2ps2": float(np.mean((v-v.mean())**2)),
+            "saturated_s": float(held_s[saturation].sum()),
+            "vertical_velocity_spectral_power_m2ps2":bands,
             "bus_residual_V": float(np.max(abs(history["bus_residual_V"]))),
             "solve_residual": float(np.max(abs(history["solve_residual"])))}
 
