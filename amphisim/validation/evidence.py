@@ -27,9 +27,10 @@ def evidence(baseline, convergence, sensitivity, rebuilt, output):
     source_sha = sha256(theory.read_bytes()).hexdigest()
     root = Path(__file__).resolve().parents[2]
     for level,quantity,files in (
-        ("L1","浸没体积与桨盘干湿边界",("test_displacement.py","test_disk.py")),
-        ("L2","波面解析导数、刚体各点速度",("test_component_waves.py","test_kinematics.py")),
-        ("L3","固定桨表正反查、轴动量与母线残差",("test_static_map.py","test_motor_bus.py","test_shaft.py")),
+        ("L1","浸没体积",("test_displacement.py",)), ("L1","桨盘干湿边界",("test_disk.py",)),
+        ("L2","解析波面导数",("test_component_waves.py",)), ("L2","刚体各点速度",("test_kinematics.py",)),
+        ("L3","固定表正反查",("test_static_map.py",)), ("L3","四路共享母线",("test_motor_bus.py",)),
+        ("L3","轴动量平衡",("test_shaft.py",)),
         ("L4","规定运动的入出水状态与载荷",("test_prescribed_crossing.py",))):
         for name in files:
             command = [sys.executable,"-m","unittest","discover","-s","tests","-p",name,"-v"]
@@ -63,9 +64,14 @@ def evidence(baseline, convergence, sensitivity, rebuilt, output):
            count=len(sens["trials"]),ranking=sens["ranking"],
            verdict_flips=[k for k,v in sens["comparisons"].items() if v["flip"]],
            uninterpretable=[k for k,v in sens["comparisons"].items() if not v["interpretable"]])
+    for trial,comparison in sens["comparisons"].items():
+        for quantity,delta in comparison["signed_delta"].items():
+            record("L4",trial+"."+quantity,
+                   "通过" if comparison["interpretable"] and delta is not None else "缺证据","56",
+                   signed_delta=delta,reason="配对试次的数值差" if delta is not None else "缺事件、有效窗口或可比较试次")
     curve = external_check(inputs)
     fit = curve["fit"]
-    passed = ((fit["wT"]["pairs"],fit["wQ"]["pairs"])==(56,57)
+    passed = ((fit["rows"],len(fit["x"]),fit["wT"]["pairs"],fit["wQ"]["pairs"])==(57,14,56,57)
               and max(abs(fit["fr_difference"]),*np.abs(fit["wT"]["delta"]),*np.abs(fit["wQ"]["delta"]))<1e-12)
     record("L3","外部桨卸载曲线同源复算","通过" if passed else "失败","fig2_train",
            scope="同源复算",nodes=len(fit["x"]))
@@ -88,7 +94,7 @@ def evidence(baseline, convergence, sensitivity, rebuilt, output):
               "quantities":quantities,"first_parameter_to_measure":sens["first_measurement"]}
     (output/"evidence.json").write_text(json.dumps(report,ensure_ascii=False,allow_nan=False,indent=2))
     summary = ["# 固定 BEMT 表的验证证据","",f"固定表 SHA-256 为 `{source_sha}`。","",
-        "图 2 的 14 个节点按深水参考转速归一化。推力有效 56 对，扭矩有效 57 对。图 3 各工况的结果如下。","",
+        f"图 2 的 {len(fit['x'])} 个节点按深水参考转速归一化。推力有效 {fit['wT']['pairs']} 对，扭矩有效 {fit['wQ']['pairs']} 对。图 3 各工况的结果如下。","",
         "| 工况 | 推力有效对 | 无量纲推力 RMSE | 扭矩有效对 |","|---|---:|---:|---:|"]
     for name,case in curve["external_checks"].items():
         t,q = (case["channels"][key] for key in ("wT","wQ"))

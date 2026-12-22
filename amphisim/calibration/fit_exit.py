@@ -73,6 +73,9 @@ def external_check(inputs):
                 continue
             x,y,rpm = data
             score = x>=-.85
+            if not score.any():
+                result["channels"][key] = {"count":0,"bias":None,"rmse":None,"reason":"no_scored_rows"}
+                continue
             local_fr = rpm/60*np.sqrt(radius/g)
             mapped = x[score]*fr/local_fr
             delta = np.interp(mapped,nodes,fixed[key])-y[score]
