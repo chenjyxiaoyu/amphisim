@@ -135,9 +135,16 @@ def differences(base, trial):
     events = [{"key":key,"delta_s":b[key]-a[key] if key in a and key in b else None,
                "nominal_s":a.get(key),"trial_s":b.get(key)} for key in sorted(a.keys()|b.keys())]
     valid = all(x["status"] == "complete" for x in (base,trial))
+    tracking = ("height_tracking","horizontal_tracking","horizontal_drift","final_height",
+                "stable_final_second","final_horizontal_error")
+    def task_verdict(item):
+        checks = [item["checks"][key] for key in tracking if key in item["checks"]]
+        return all(checks) if checks else None
+    nominal_verdict, trial_verdict = task_verdict(base), task_verdict(trial)
     return {"signed_delta":metric,"events":events,"trim_failed":trial["status"]=="trim_failed",
             "interpretable":base["status"]=="complete" and (valid or trial["status"]=="trim_failed"),
-            "flip":(base["passed"] != trial["passed"]) if valid else None,
+            "flip":(nominal_verdict != trial_verdict) if valid and None not in (nominal_verdict,trial_verdict) else None,
+            "run_pass_flip":(base["passed"] != trial["passed"]) if valid else None,
             "stability_flip":(base["stability"] != trial["stability"]) if valid else None}
 
 
@@ -205,17 +212,20 @@ def open_loop(inputs):
     return {"prescribed":prescribed,"drive":{"initial_speed_radps":speed,"duty":duty,"single_step":drives}}
 
 
-def study(inputs, output, workers):
+def study(inputs, output, workers, convergence):
     output.mkdir(parents=True,exist_ok=True)
     with (output/".sensitivity.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError("another sensitivity study owns this output directory") from error
-        return _run_stages(inputs,output,workers)
+        return _run_stages(inputs,output,workers,convergence)
 
 
-def _run_stages(inputs,output,workers):
+def _run_stages(inputs,output,workers,convergence):
+    resolution = json.loads((convergence/"convergence.json").read_text())
+    if set(resolution) != {"dt","wake","grid_scale","disk_scale"}:
+        raise ValueError("sensitivity requires a complete four-axis convergence study")
     files = [*sorted(inputs.glob("configs/**/*.json")),*sorted(inputs.glob("data/**/*.json")),
              inputs/"data/measurements/figure_samples.csv"]
     identity = sha256(json.dumps([(str(p.relative_to(inputs)),sha256(p.read_bytes()).hexdigest())
@@ -254,7 +264,10 @@ def _run_stages(inputs,output,workers):
         ordered = ranking(by_factor)
         stage(("still_entry","spectrum_coupled_exit"),[row[0] for row in ordered[:2]])
     write(output/"sensitivity.json",{"inputs":identity,"trials":ledger,"ranking":ordered,"comparisons":comparisons,
-        "first_measurement":ordered[0][0] if ordered else None,"scope":"tested one-factor set only"})
+        "first_measurement":ordered[0][0] if ordered else None,"scope":"tested one-factor set only",
+        "unresolved_resolution_metrics":{key:item["unresolved"] for key,item in resolution.items()},
+        "resolution_scope":"nominal full spectrum at fixed 2 ms control; not a bound on perturbed trials",
+        "interactions":"not tested"})
 
 
 if __name__ == "__main__":
@@ -262,5 +275,6 @@ if __name__ == "__main__":
     parser.add_argument("--inputs",required=True,type=Path)
     parser.add_argument("--output-dir",required=True,type=Path)
     parser.add_argument("--workers",type=int,default=1)
+    parser.add_argument("--convergence",required=True,type=Path)
     args=parser.parse_args()
-    study(args.inputs.resolve(),args.output_dir.resolve(),args.workers)
+    study(args.inputs.resolve(),args.output_dir.resolve(),args.workers,args.convergence)
