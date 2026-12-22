@@ -1,0 +1,34 @@
+{
+  "attitude_kp": [
+    25,
+    25,
+    9
+  ],
+  "attitude_kd": [
+    8,
+    8,
+    4
+  ],
+  "priority_xy_pid": [
+    3.2,
+    3.4,
+    1.1
+  ],
+  "priority_tilt_deg": 22,
+  "priority_xy_integral_limit_m_s": 0.65,
+  "priority_attitude_kp": [
+    38,
+    38,
+    8
+  ],
+  "priority_attitude_kd": [
+    10,
+    10,
+    4
+  ],
+  "recovery_enter_deg": 55,
+  "recovery_exit_deg": 15,
+  "recovery_exit_rate_radps": 0.8,
+  "engage_s": 0.4,
+  "speed_feedback": 0.7
+}

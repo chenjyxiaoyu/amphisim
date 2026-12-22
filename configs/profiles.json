@@ -1,0 +1,22 @@
+{
+  "standard": {
+    "static_map": "tabulated",
+    "direction": "local",
+    "disk": "hub",
+    "water_rate": "continuous",
+    "rotational_inertia": "ellipsoid",
+    "allocation": "bus_checked",
+    "trim": "symmetric",
+    "wake_period_s": 0.01
+  },
+  "benchmark": {
+    "static_map": "tabulated",
+    "direction": "task",
+    "disk": "hub",
+    "water_rate": "background",
+    "rotational_inertia": "bounded",
+    "allocation": "equal_load",
+    "trim": "symmetric",
+    "wake_period_s": 0.01
+  }
+}

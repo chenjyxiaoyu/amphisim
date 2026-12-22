@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "id": "finite_depth_spectrum",
+  "gravity_mps2": 9.80665,
+  "air_density_kg_m3": 1.225,
+  "water_density_kg_m3": 998.0,
+  "water_surface": {
+    "mode": "spectrum",
+    "period_s": 0.8,
+    "direction_deg": 35.0,
+    "significant_height_m": 0.1,
+    "depth_m": 1.0,
+    "seed": 15
+  },
+  "air_viscosity_Pas": 1.81e-05,
+  "water_viscosity_Pas": 0.001002,
+  "atmospheric_pressure_Pa": 101325,
+  "vapor_pressure_Pa": 2330
+}

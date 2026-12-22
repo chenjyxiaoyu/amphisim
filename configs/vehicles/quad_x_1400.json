@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "id": "quad_x_1400",
+  "mass_properties": {
+    "dry_mass_kg": 1.4,
+    "center_of_mass_mount_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "inertia_com_kg_m2": [
+      [
+        0.02464,
+        0,
+        0
+      ],
+      [
+        0,
+        0.02464,
+        0
+      ],
+      [
+        0,
+        0,
+        0.04368
+      ]
+    ]
+  },
+  "buses": [
+    {
+      "id": "main",
+      "battery": "pack_16v8"
+    }
+  ],
+  "rotors": [
+    {
+      "id": "M1",
+      "position_mount_m": [
+        0.1414213562373095,
+        0.1414213562373095,
+        0.08
+      ],
+      "thrust_axis_body": [
+        0,
+        0,
+        1
+      ],
+      "spin": 1,
+      "propeller": "prop_7x45",
+      "motor": "motor_1100",
+      "bus": "main"
+    },
+    {
+      "id": "M2",
+      "position_mount_m": [
+        -0.1414213562373095,
+        0.1414213562373095,
+        0.08
+      ],
+      "thrust_axis_body": [
+        0,
+        0,
+        1
+      ],
+      "spin": -1,
+      "propeller": "prop_7x45",
+      "motor": "motor_1100",
+      "bus": "main"
+    },
+    {
+      "id": "M3",
+      "position_mount_m": [
+        -0.1414213562373095,
+        -0.1414213562373095,
+        0.08
+      ],
+      "thrust_axis_body": [
+        0,
+        0,
+        1
+      ],
+      "spin": 1,
+      "propeller": "prop_7x45",
+      "motor": "motor_1100",
+      "bus": "main"
+    },
+    {
+      "id": "M4",
+      "position_mount_m": [
+        0.1414213562373095,
+        -0.1414213562373095,
+        0.08
+      ],
+      "thrust_axis_body": [
+        0,
+        0,
+        1
+      ],
+      "spin": -1,
+      "propeller": "prop_7x45",
+      "motor": "motor_1100",
+      "bus": "main"
+    }
+  ],
+  "hull": {
+    "buoyancy_ratio": 0.85,
+    "central_height_m": 0.2,
+    "arm_volume_fraction": 0.15,
+    "added_mass_coefficient": 0.5,
+    "air_drag_area_m2": 0.01,
+    "water_drag_area_m2": 0.018,
+    "film_coefficient": 1.5,
+    "displacement_m3": 0.0011923847695390782
+  }
+}

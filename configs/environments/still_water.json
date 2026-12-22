@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "id": "still_water",
+  "gravity_mps2": 9.80665,
+  "air_density_kg_m3": 1.225,
+  "water_density_kg_m3": 998.0,
+  "air_viscosity_Pas": 1.81e-05,
+  "water_viscosity_Pas": 0.001002,
+  "atmospheric_pressure_Pa": 101325,
+  "vapor_pressure_Pa": 2330,
+  "water_surface": {
+    "mode": "still"
+  }
+}

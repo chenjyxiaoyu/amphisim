@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "drive_7in",
+  "propeller": {
+    "id": "prop_7x45",
+    "params": {
+      "D": 0.1778,
+      "P": 0.1143,
+      "B": 2,
+      "BAR": 0.107,
+      "hubR": 0.15,
+      "kCal": 0.76,
+      "band_m": 0.005
+    },
+    "bemt": {
+      "stations": 61,
+      "iterations": 18,
+      "tolerance": 1e-05
+    }
+  },
+  "motor": {
+    "id": "motor_1100",
+    "params": {
+      "kv_rpm_per_V": 1100,
+      "winding_resistance_ohm": 0.11,
+      "no_load_current_A": 1.0,
+      "shaft_inertia_kg_m2": 2e-05,
+      "esc_gain": 1.0,
+      "current_limit_A": 30.0
+    }
+  },
+  "battery": {
+    "id": "pack_16v8",
+    "params": {
+      "open_circuit_voltage_V": 16.8,
+      "battery_resistance_ohm": 0.015
+    }
+  }
+}

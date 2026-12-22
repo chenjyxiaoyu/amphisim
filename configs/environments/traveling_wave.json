@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "id": "traveling_wave",
+  "gravity_mps2": 9.80665,
+  "air_density_kg_m3": 1.225,
+  "water_density_kg_m3": 998.0,
+  "water_surface": {
+    "mode": "travel",
+    "amplitude_m": 0.035,
+    "period_s": 1.4,
+    "phase_rad": 0.0,
+    "direction_deg": 90.0
+  },
+  "air_viscosity_Pas": 1.81e-05,
+  "water_viscosity_Pas": 0.001002,
+  "atmospheric_pressure_Pa": 101325,
+  "vapor_pressure_Pa": 2330
+}

@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "id": "distributed_wave_exit",
+  "vehicle": "quad_x_1400",
+  "propulsion": "drive_7in",
+  "environment": "finite_depth_spectrum",
+  "buoyancy_model": "distributed",
+  "reference": {
+    "reference_mode": "smooth",
+    "initial_z_m": -0.4,
+    "target_z_m": 0.4,
+    "reference_start_s": 2.0,
+    "reference_duration_s": 5.0
+  },
+  "timing": {
+    "dt_s": 0.001,
+    "duration_s": 10.0
+  },
+  "control": {
+    "kp_per_s2": 8.0,
+    "kd_per_s": 5.0,
+    "ki_per_s3": 2.0,
+    "integral_limit_m_s": 1.0,
+    "wet_detection_tau_s": 0.05
+  },
+  "crossing": "exit",
+  "motion_mode": "free",
+  "horizontal_position_hold": false,
+  "transition": {
+    "entry_model": "ventilation",
+    "ventilation": "typical",
+    "cavitation": "off",
+    "depth_law": "edge",
+    "critical_cavitation": 1.0
+  },
+  "wake_model": "dynamic",
+  "wave_load_model": "distributed",
+  "initial_position_xy_m": [
+    0.0,
+    0.0
+  ],
+  "pulse_start_s": 0.0,
+  "pulse_duration_s": 1.0,
+  "pulse_roll_Nm": 0.0,
+  "pulse_pitch_Nm": 0.0,
+  "position_control": {
+    "kp_per_s2": 1.25,
+    "kd_per_s": 2.0,
+    "tilt_limit_deg": 15.0
+  },
+  "hull_hydro_model": "central",
+  "hull_film_model": "empirical",
+  "hull_film_thickness_m": 0.001,
+  "hull_film_drain_time_s": 0.25,
+  "added_mass_scale": 1.0,
+  "hydro_drag_scale": 1.0,
+  "rotor_transition_model": "quasisteady",
+  "rotor_memory_scale": 1.0,
+  "blade_film_inertia": false,
+  "blade_film_torque": false,
+  "blade_film_thickness_m": 0.0001,
+  "blade_film_drain_time_s": 0.15,
+  "blade_film_torque_gain": 0.25,
+  "near_water_model": "off",
+  "near_water_calibration": "near_water_bai_v1",
+  "control_mode": "pid",
+  "initial_roll_deg": 0.0,
+  "initial_pitch_deg": 0.0,
+  "initial_yaw_deg": 0.0,
+  "yaw_reference_deg": 0.0,
+  "model_profile": "standard",
+  "observation_mode": "ideal",
+  "recording": {
+    "level": "full",
+    "plots": true
+  },
+  "model_versions": {}
+}
