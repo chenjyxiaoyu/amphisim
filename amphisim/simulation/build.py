@@ -14,6 +14,7 @@ from amphisim.calibration.build_tables import REFERENCE_TABLE_ID, load_reference
 from amphisim.configuration import ResolvedConfig
 from amphisim.core.clock import FixedClock
 from amphisim.core.types import constant_array
+from amphisim.motor import BatteryParams, MotorParams, SharedBus, solve_shared_bus
 from amphisim.propeller import PropellerMap
 from amphisim.vehicle.definition import DryBody, Geometry
 
@@ -23,6 +24,7 @@ type Implementation = Callable[..., object]
 # Register concrete implementations here as their numerical modules land.
 _IMPLEMENTATIONS: Mapping[Capability, Implementation] = MappingProxyType({
     ("rigid_body", "numpy"): solve,
+    ("powertrain", "shared_bus"): solve_shared_bus,
     ("static_map", "tabulated"): PropellerMap.lookup,
     ("motion_mode", "free"): partial(solve, mode="free"),
     ("motion_mode", "locked"): partial(solve, mode="locked"),
@@ -109,6 +111,7 @@ class PreparedModel:
     geometry: Geometry
     dry_body: DryBody
     propeller_map: PropellerMap | None
+    powertrain: SharedBus
 
     def manifest(self) -> dict:
         result = self._config.snapshot()
@@ -171,6 +174,13 @@ def prepare(
             )
         except ValueError as error:
             raise ValueError(f"scenario {scenario_id!r}: {error}") from error
+    propulsion = snapshot["propulsion"]
+    try:
+        motor = MotorParams(**propulsion["motor"]["params"])
+        battery = BatteryParams(**propulsion["battery"]["params"])
+        powertrain = SharedBus(geometry.rotor_ids, (motor,) * len(geometry.rotor_ids), battery)
+    except ValueError as error:
+        raise ValueError(f"scenario {scenario_id!r}: invalid propulsion parameters: {error}") from error
     return PreparedModel(
         config, experiment_name, _freeze(snapshot),
         MappingProxyType({key: registry[key] for key in required}), clock,
@@ -179,4 +189,5 @@ def prepare(
         geometry,
         dry_body,
         propeller_map,
+        powertrain,
     )
