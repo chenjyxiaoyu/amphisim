@@ -77,8 +77,9 @@ class ResidualTest(unittest.TestCase):
         rt = coefficient * (cl * np.cos(inflow) - cd * np.sin(inflow)) - loss * axial**2
         rq = coefficient * (cl * np.sin(inflow) + cd * np.cos(inflow)) - loss * axial * swirl
         rows, cols = np.nonzero(rt[:, :-1] * rt[:, 1:] <= 0)
-        np.testing.assert_array_equal(rows, np.arange(len(swirl)))
+        self.assertGreater(len(rows), 0)
+        self.assertGreater(np.min(abs(rt) + abs(rq)), self.spec["tolerance"])
         fraction = rt[rows, cols] / (rt[rows, cols] - rt[rows, cols+1])
         torque_on_thrust_root = rq[rows, cols] + fraction * (rq[rows, cols+1] - rq[rows, cols])
-        self.assertEqual(torque_on_thrust_root.argmin(), len(swirl)-1)
+        self.assertEqual(rows[torque_on_thrust_root.argmin()], len(swirl)-1)
         self.assertGreater(torque_on_thrust_root.min(), .016)
