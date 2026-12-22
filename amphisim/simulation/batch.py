@@ -373,6 +373,8 @@ def _schedule(directory, plan, root, snapshot, limit, cancelled, progress):
     initial = [_committed(directory, trial, plan) for trial in trials]
     rows = [row if row is not None else trial.row("incomplete") for trial, row in zip(trials, initial, strict=True)]
     pending = [trial for trial, row in zip(trials, initial, strict=True) if row is None]
+    if pending:
+        (directory / ".incomplete").touch()
     performance = {"worker_limit": limit, "peak_in_flight": 0, "sampled_peak_concurrent_rss_bytes": _resident_bytes([os.getpid()]),
                    "trials_reused": len(trials) - len(pending), "completion_order": []}
 
@@ -407,7 +409,7 @@ def _schedule(directory, plan, root, snapshot, limit, cancelled, progress):
     completed = sum(rows[number - 1]["outcome"] != "incomplete" for number in performance["completion_order"])
     performance["trials_per_hour"] = completed * 3600 / performance["wall_s"]
     summary = _publish(directory, rows, performance)
-    if not any(row["outcome"] == "incomplete" for row in rows):
+    if not any(row["outcome"] in {"incomplete", "program_error", "io_error"} for row in rows):
         (directory / ".incomplete").unlink(missing_ok=True)
     return summary
 
