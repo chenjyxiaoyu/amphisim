@@ -1,0 +1,44 @@
+"""Field schema for the recorded dry-air fixed-duty sample stream."""
+
+from dataclasses import dataclass
+from types import MappingProxyType
+
+
+@dataclass(frozen=True, slots=True)
+class Field:
+    unit: str
+    source: str
+    shape: tuple[int | str, ...] = ()
+    dtype: str = "float64"
+    axis: str = "sample"
+
+    def sample_shape(self, term_count: int) -> tuple[int, ...]:
+        return tuple(term_count if size == "term" else size for size in self.shape)
+
+
+FIELDS = MappingProxyType({
+    "t": Field("s", "integer simulation clock"),
+    "position_world_m": Field("m", "committed body position in W", (3,)),
+    "velocity_world_mps": Field("m/s", "committed body velocity in W", (3,)),
+    "quaternion_wxyz": Field("1", "committed body-to-world attitude", (4,)),
+    "omega_body_radps": Field("rad/s", "committed angular velocity in B", (3,)),
+    "rpm": Field("rpm", "committed shaft speed before table clipping", (4,)),
+    "rpm_clipped": Field("1", "static map lookup", (4,), "bool"),
+    "T": Field("N", "static map thrust at committed shaft speed", (4,)),
+    "Q": Field("N·m", "static map torque at committed shaft speed", (4,)),
+    "duty": Field("1", "applied fixed command", (4,)),
+    "I": Field("A", "shared bus winding currents", (4,)),
+    "Ibat": Field("A", "shared bus pack current"),
+    "bus": Field("V", "shared bus voltage"),
+    "bus_residual_V": Field("V", "shared bus equation residual"),
+    "bus_converged": Field("1", "shared bus solve", dtype="bool"),
+    "step_load_torque_Nm": Field("N·m", "discrete shaft load including final-sample evaluation", (4,)),
+    "force_world_N": Field("N", "load assembly before dry gravity in W", (3,)),
+    "torque_body_Nm": Field("N·m", "load assembly before dry gyroscopic term in B", (3,)),
+    "force_terms_world_N": Field("N", "assembly term rows in W", ("term", 3)),
+    "moment_terms_body_Nm": Field("N·m", "assembly term rows in B", ("term", 3)),
+    "active_terms": Field("1", "assembly adoption mask", ("term",), "bool"),
+    "effective_inertia": Field("kg, kg·m, kg·m² by block", "body solve mass matrix", (6, 6)),
+    "acceleration_world_mps2": Field("m/s²", "body equation solution in W", (3,)),
+    "solve_residual": Field("1", "normalized active body equation residual"),
+})

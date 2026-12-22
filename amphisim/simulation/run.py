@@ -1,0 +1,175 @@
+"""Own the fixed-step loop, its recording transaction and execution diagnostics."""
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from math import tau
+import resource
+import sys
+from time import perf_counter_ns
+from types import MappingProxyType
+from typing import Literal
+
+import numpy as np
+
+from amphisim.results.recording import History, Recorder
+from amphisim.simulation.build import PreparedModel
+from amphisim.simulation.initialize import TrimReport, initialize
+from amphisim.simulation.state import RunState
+from amphisim.simulation.step import StepView, Workspace, step
+
+
+@dataclass(frozen=True, slots=True)
+class RunFailure:
+    phase: str
+    step: int
+    time_s: float
+    error_type: str
+    message: str
+    channel: str | None
+    residual: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class RunReport:
+    """Stage wall times and the process high-water RSS since process start."""
+
+    phase_ns: Mapping[str, int]
+    peak_rss_bytes: int
+    failure: RunFailure | None
+
+
+@dataclass(frozen=True, slots=True)
+class RunResult:
+    status: Literal["complete", "cancelled", "failed"]
+    last_valid_step: int | None
+    final_state: RunState | None
+    manifest: dict
+    trim: TrimReport | None
+    history: History | None
+    report: RunReport
+
+
+def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
+    body = view.current.body
+    bus = view.electrical.bus
+    loads = view.loads
+    terms = loads.terms
+    return {
+        "t": view.t_s,
+        "position_world_m": body.position_W,
+        "velocity_world_mps": body.velocity_W,
+        "quaternion_wxyz": body.quaternion_wxyz,
+        "omega_body_radps": body.angular_velocity_B,
+        "rpm": view.current.shaft_speed_radps * (60 / tau),
+        "rpm_clipped": view.propeller.rpm_clipped,
+        "T": view.propeller.T_N,
+        "Q": view.propeller.Q_Nm,
+        "duty": view.duty,
+        "I": bus.I_A,
+        "Ibat": bus.pack_A,
+        "bus": bus.bus_V,
+        "bus_residual_V": bus.residual_V,
+        "bus_converged": bus.converged,
+        "step_load_torque_Nm": view.electrical.shaft.Qstep_Nm,
+        "force_world_N": loads.force_W,
+        "torque_body_Nm": loads.moment_B,
+        "force_terms_world_N": np.concatenate([batch.force_W for batch in terms]),
+        "moment_terms_body_Nm": np.concatenate([batch.moment_B for batch in terms]),
+        "active_terms": np.concatenate([batch.adopted for batch in terms]),
+        "effective_inertia": view.body_solution.effective_inertia,
+        "acceleration_world_mps2": view.body_solution.acceleration_W,
+        "solve_residual": view.body_solution.residual,
+    }, tuple(term_id for batch in terms for term_id in batch.ids)
+
+
+def _failure(error: Exception, phase: str, index: int, time_s: float) -> RunFailure:
+    residual = getattr(error, "residual", getattr(error, "residual_V", getattr(error, "residual_Nm", None)))
+    return RunFailure(phase, index, time_s, type(error).__name__, str(error),
+                      getattr(error, "channel", None), residual)
+
+
+def simulate(
+    model: PreparedModel, *, progress: Callable[[int, int], None] | None = None,
+    cancelled: Callable[[], bool] | None = None, record: bool = True,
+    recorder_factory: Callable[[int], Recorder] = Recorder,
+) -> RunResult:
+    """Run from trim through the final sample, publishing each candidate after its write."""
+    if model.fixed_step is None:
+        raise ValueError("simulation requires a model prepared with fixed_duty=True")
+    started = perf_counter_ns()
+    phase_ns = dict.fromkeys(("initialize", "record_setup", "cancel_check", "step", "record",
+                              "commit", "progress", "history", "total"), 0)
+
+    def timed(phase: str, action, *args, **kwargs):
+        start = perf_counter_ns()
+        try:
+            return action(*args, **kwargs)
+        finally:
+            phase_ns[phase] += perf_counter_ns() - start
+
+    manifest = model.manifest()
+    manifest["recording_enabled"] = record
+    manifest["rotor_ids"] = list(model.geometry.rotor_ids)
+    intervals = model.clock.intervals
+    workspace = Workspace()
+    recorder = None
+    state = None
+    trim = None
+    history = None
+    last_valid = None
+    failure = None
+    status: Literal["complete", "cancelled", "failed"] = "complete"
+    index = 0
+    phase = "initialize"
+    try:
+        state, trim = timed(phase, initialize, model)
+        if record:
+            phase = "record_setup"
+            created = timed(phase, recorder_factory, intervals + 1)
+            if not isinstance(created, Recorder):
+                raise TypeError("recorder_factory must return a Recorder")
+            recorder = created
+
+        for index in range(intervals + 1):
+            phase = "cancel_check"
+            if cancelled is not None and timed(phase, cancelled):
+                status = "cancelled"
+                break
+
+            phase = "step"
+            advances = index < intervals
+            view, candidate = timed(phase, step, model, state, None, workspace, advance=advances)
+
+            if recorder is not None:
+                phase = "record"
+                row, ids = timed(phase, _sample_row, view)
+                timed(phase, recorder.write, index, row, ids)
+
+            commit_started = perf_counter_ns()
+            state = candidate
+            last_valid = index
+            phase_ns["commit"] += perf_counter_ns() - commit_started
+            if advances and progress is not None:
+                phase = "progress"
+                timed(phase, progress, state.step, intervals)
+    except Exception as error:
+        status = "failed"
+        failure = _failure(error, phase, index, model.clock.time_s(index))
+
+    if recorder is not None:
+        try:
+            count = 0 if last_valid is None else last_valid + 1
+            finished = timed("history", recorder.finish, count)
+            if finished.sample_count != count:
+                raise ValueError("finished history does not match the committed sample count")
+            manifest["history"] = timed("history", finished.describe)
+            history = finished
+        except Exception as error:
+            status = "failed"
+            if failure is None:
+                failure = _failure(error, "history", index, model.clock.time_s(index))
+    peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    peak_rss_bytes = int(peak_rss if sys.platform == "darwin" else peak_rss * 1024)
+    phase_ns["total"] = perf_counter_ns() - started
+    report = RunReport(MappingProxyType(phase_ns), peak_rss_bytes, failure)
+    return RunResult(status, last_valid, state, manifest, trim, history, report)
