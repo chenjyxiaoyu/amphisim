@@ -1,4 +1,7 @@
 from pathlib import Path
+import json
+from shutil import copytree
+from tempfile import TemporaryDirectory
 import unittest
 
 import numpy as np
@@ -41,3 +44,18 @@ class DisplacementTests(unittest.TestCase):
         expected = 998 * 9.80665 * (2*np.pi/3 * .2**3)
         np.testing.assert_allclose(loads.force_W, [0,0,expected])
         np.testing.assert_allclose(loads.moment_B, [0,-.1*expected,0])
+
+    def test_ballast_change_does_not_rebuild_displaced_volume(self):
+        root = Path(__file__).resolve().parents[1]
+        base = prepare(ScenarioResolver(root).resolve("hover"), root, fixed_duty=True)
+        with TemporaryDirectory() as folder:
+            project = Path(folder)
+            copytree(root / "configs", project / "configs")
+            config = project / "configs/vehicles/quad_x_1400.json"
+            data = json.loads(config.read_text())
+            data["mass_properties"]["dry_mass_kg"] = 1.8
+            config.write_text(json.dumps(data))
+            loaded = prepare(ScenarioResolver(project).resolve("hover"), project, fixed_duty=True)
+        self.assertNotEqual(base.dry_body.mass_kg, loaded.dry_body.mass_kg)
+        np.testing.assert_array_equal(base.displacement.volume_m3, loaded.displacement.volume_m3)
+        np.testing.assert_array_equal(base.displacement.shape_B_m2, loaded.displacement.shape_B_m2)

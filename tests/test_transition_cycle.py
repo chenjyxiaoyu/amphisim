@@ -37,7 +37,7 @@ class TransitionTests(unittest.TestCase):
             for i, h in enumerate(heights):
                 regime = "exiting" if i < 81 else "entering"
                 result = evaluate(p, c, 120, 119.887778, regime, h, .001,
-                                  strategy=strategy, memory_scale=1, previous_weight=previous)
+                                  strategy=strategy, coupled=True, memory_scale=1, previous_weight=previous)
                 ceiling = np.clip(2 * (1 - max(h, 0) / (p.params.D / 2)), 0, 1)
                 np.testing.assert_allclose(result.used, np.minimum(previous, ceiling))
                 self.assertAlmostEqual(float(result.T_N), float(air.T_N + result.used[0] * (water.T_N-air.T_N)))
@@ -52,7 +52,7 @@ class TransitionTests(unittest.TestCase):
                 for t in np.arange(round(.4 / dt)) * dt:
                     r = evaluate(self.propeller, self.curve, 120, 119.887778, "exiting",
                                  -.12 + .6*t, dt, memory_scale=.5, previous_weight=previous,
-                                 strategy=strategy)
+                                 strategy=strategy, coupled=True)
                     impulse += float(r.T_N) * dt
                     previous = r.next_weight
                 impulses.append(impulse)

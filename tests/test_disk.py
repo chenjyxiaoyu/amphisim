@@ -27,6 +27,8 @@ class DiskTests(unittest.TestCase):
         np.testing.assert_allclose(wet.wet_fraction[:3], [0, 1, 0.5], atol=1e-12)
         self.assertGreater(wet.wet_fraction[3], 0)  # Finite transition band at exact geometric tangency.
         np.testing.assert_array_equal(wet.contact, [False, False, True, True])
+        np.testing.assert_array_equal(wet.hub_in_water, [False, True, False, False])
+        np.testing.assert_array_equal(wet.point_in_water, h < 0)
         for i in range(4):
             single = DiskGrid.build([axis], 0.1)
             one = still_water_wetting(single, np.eye(3), hubs[i:i+1, 2], h[i:i+1], 0.005)

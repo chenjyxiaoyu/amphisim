@@ -118,7 +118,7 @@ class TransitionLoads:
 def evaluate(
     propeller: "PropellerMap", curve: ExitCurve, rpm, reference_rpm, regime,
     clearance_m, dt_s: float, *, gravity_mps2: float = 9.80665,
-    strategy: str = "edge", previous_weight=None, memory_scale: float = 0.0,
+    strategy: str = "edge", previous_weight=None, memory_scale: float = 0.0, coupled: bool = False,
     background_clearance_m=None, vortex_reference_m=0.0,
     ventilation: VentilationParams | None = None,
 ) -> TransitionLoads:
@@ -129,7 +129,8 @@ def evaluate(
         or np.any(rpm < 0) or not np.isin(state, ("dry", "submerged", "entering", "exiting", "undecided")).all()):
         raise ValueError("invalid transition state")
     radius, band = propeller.params.D / 2, propeller.params.band_m
-    exit_h = h - vortex_reference_m if memory_scale > 0 or background_clearance_m is None else background_clearance_m
+    exit_h = h - vortex_reference_m if coupled else (h if background_clearance_m is None else background_clearance_m)
+    exit_h = np.broadcast_to(exit_h, rpm.shape)
     exit_weight, fr, outside = curve.target(exit_h, ref, radius_m=radius, gravity_mps2=gravity_mps2,
                                             band_m=band, strategy=strategy)
     diagnostic = None
@@ -147,7 +148,7 @@ def evaluate(
     scalar = np.where(state == "entering", entry, scalar)
     target = np.where((state == "exiting")[..., None], exit_weight, scalar[..., None])
     target = np.broadcast_to(target, (*rpm.shape, 2)).copy()
-    if memory_scale == 0 or previous_weight is None:
+    if not coupled or memory_scale == 0 or previous_weight is None:
         used = target.copy()
         next_weight = target.copy()
     else:
