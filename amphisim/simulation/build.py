@@ -13,7 +13,9 @@ from types import MappingProxyType
 import numpy as np
 
 from amphisim.backends.numpy_backend import solve
-from amphisim.calibration.build_tables import REFERENCE_TABLE_ID, load_exit_curve, load_near_water, load_reference_map
+from amphisim.calibration.build_tables import (
+    load_exit_calibration, load_near_water_calibration, load_reference_calibration,
+)
 from amphisim.configuration import ResolvedConfig
 from amphisim.control.allocation import PriorityAllocation, x_pid_mixer
 from amphisim.control.command import AirCommand, AirCommandMap, PriorityCommandMap, hold_duty
@@ -235,6 +237,7 @@ class PreparedModel:
     priority_command: PriorityCommandMap | None = None
     sensor: LimitedSensor | None = None
     uses_exit_weights: bool = False
+    source_snapshot_json: str = "{}"
 
     def manifest(self) -> dict:
         result = self._config.snapshot()
@@ -243,10 +246,7 @@ class PreparedModel:
             result["control_clock"] = {"period_s": self.clock.control_period_s,
                                        "stride": self.clock.control_stride}
         result["active_capabilities"] = dict(self.implementations.keys())
-        if self.propeller_map is not None:
-            result["static_table"] = {
-                "id": REFERENCE_TABLE_ID, "sha256": self.propeller_map.source_sha256,
-            }
+        result.update(json.loads(self.source_snapshot_json))
         if self.wet_step is not None:
             water = self.wet_step.water
             result["model_version"] = "still_water_v1" if water is None else "wave_crossing_v1"
@@ -343,11 +343,11 @@ def prepare(
         snapshot["environment"]["gravity_mps2"],
         float(np.max(np.linalg.norm(geometry.hub_arm_B, axis=1))),
     )
-    propeller_map = None
+    propeller_map = table_source = None
     static_capability = ("static_map", snapshot["effective_models"]["static_map"])
     if registry[static_capability] is PropellerMap.lookup:
         try:
-            propeller_map = load_reference_map(
+            propeller_map, table_source = load_reference_calibration(
                 config.resource_root, snapshot["propulsion"]["propeller"], snapshot["environment"],
             )
         except ValueError as error:
@@ -456,6 +456,23 @@ def prepare(
             registry[("powertrain", "shared_bus")],
             partial(angular_damping_term, dry_body.inertia_B, wet_fraction=0.0, sectional=False),
         )
+    prop_geometry = propulsion["propeller"]
+    radius = prop_geometry["params"]["D"] / 2
+    sources = {
+        "propeller_geometry": {"source_kind": "model_geometry", **prop_geometry,
+                               "units": {"D": "m", "P": "m", "band_m": "m"}},
+        "drive_source": {"source_kind": "nominal_assumption", "motor": propulsion["motor"],
+                         "battery": propulsion["battery"], "esc_model": "duty_gain_and_current_clamp",
+                         "object_current_limit_A": powertrain.current_limit_A.tolist(),
+                         "units": {"kv_rpm_per_V": "rpm/V", "winding_resistance_ohm": "ohm",
+                                   "no_load_current_A": "A", "shaft_inertia_kg_m2": "kg·m²",
+                                   "esc_gain": "1", "current_limit_A": "A",
+                                   "open_circuit_voltage_V": "V", "battery_resistance_ohm": "ohm"}},
+        "exit_curve_source": {"source_kind": "external_curve", "active": False, "running_radius_m": radius},
+        "near_water_source": {"source_kind": "external_curve", "active": False, "running_radius_m": radius},
+    }
+    if table_source is not None:
+        sources["static_table"] = table_source
     still = None
     digest = None
     heave = scenario["motion_mode"] == "heave"
@@ -477,14 +494,21 @@ def prepare(
             env["atmospheric_pressure_Pa"], env["vapor_pressure_Pa"], transition["critical_cavitation"],
             transition["ventilation"], transition["cavitation"] != "off",
         )
-        water = _water_models(snapshot, config.resource_root, displacement, geometry, propeller_map)
+        curve, exit_source = load_exit_calibration(config.resource_root)
+        near, near_source = load_near_water_calibration(
+            config.resource_root, scenario["near_water_model"], env["air_density_kg_m3"],
+            calibration_id=scenario["near_water_calibration"],
+        )
+        sources["exit_curve_source"].update(exit_source)
+        sources["near_water_source"].update(near_source)
+        water = _water_models(snapshot, config.resource_root, displacement, geometry, propeller_map, near)
         still = StillWaterBindings(
             CentralHull(hull["displacement_m3"], hull["central_height_m"] / 2,
                         hull["water_drag_area_m2"] * scenario["hydro_drag_scale"],
                         hull["air_drag_area_m2"],
                         hull["added_mass_coefficient"] * scenario["added_mass_scale"],
                         hull["film_coefficient"], env["water_density_kg_m3"], env["air_density_kg_m3"]),
-            load_exit_curve(config.resource_root),
+            curve,
             DiskGrid.build(shaft_layout.axis_B, propeller_map.params.D / 2, propeller_map.params.hubR),
             transition["depth_law"], ventilation, scenario["hull_film_model"] == "empirical",
             water, sample if water is None else wave_evaluation,
@@ -524,10 +548,11 @@ def prepare(
                 moment_xy_B=(scenario["pulse_roll_Nm"], scenario["pulse_pitch_Nm"])),
         still, heave, -expm1(-clock.dt_s / scenario["control"]["wet_detection_tau_s"]) if wet or sensor is not None else 0.0, digest, priority, priority_command, sensor,
         mode == "attitude_priority" and sensor is None and scenario["crossing"] == "exit",
+        json.dumps(sources, allow_nan=False),
     )
 
 
-def _water_models(snapshot, root, displacement, geometry, prop):
+def _water_models(snapshot, root, displacement, geometry, prop, near):
     scenario, env, models = (snapshot[key] for key in ("scenario", "environment", "effective_models"))
     settings = env["water_surface"]
     mode, wake = settings["mode"], scenario["wake_model"]
@@ -538,9 +563,8 @@ def _water_models(snapshot, root, displacement, geometry, prop):
     film = BladeFilm(scenario["blade_film_inertia"], scenario["blade_film_torque"],
                      scenario["blade_film_thickness_m"], scenario["blade_film_drain_time_s"],
                      scenario["blade_film_torque_gain"], prop.params.BAR)
-    near_id = scenario["near_water_model"]
     if (mode == "still" and not settings.get("height_m", 0.) and wake == "off" and not (coupled or distributed or use_sectional or use_retained
-         or film.inertia or film.torque) and near_id == "off" and models["water_rate"] == "continuous"):
+         or film.inertia or film.torque) and near is None and models["water_rate"] == "continuous"):
         return None
     gravity, density = env["gravity_mps2"], env["water_density_kg_m3"]
     provenance = {"mode": mode}
@@ -575,8 +599,6 @@ def _water_models(snapshot, root, displacement, geometry, prop):
                                  scenario["hydro_drag_scale"], models["rotational_inertia"]) if use_sectional else None)
     retained = (RetainedWater.build(displacement.shape_B_m2, scenario["hull_film_thickness_m"],
                                     scenario["hull_film_drain_time_s"], density, gravity) if use_retained else None)
-    near = load_near_water(root, near_id, env["air_density_kg_m3"],
-                           calibration_id=scenario["near_water_calibration"])
     blades = {2: .60, 3: .74, 4: .83}
     if coupled and wake != "off" and prop.params.B not in blades:
         raise ValueError("vortex coupling requires a calibration for the configured blade count")

@@ -142,6 +142,13 @@ def write_archive(
                 channel = ("rotors" if name == "peak_current_A" else
                            "bus" if name == "peak_bus_residual_V" else "body")
                 output.writerow((name, "1" if name.endswith("_fraction") else name.rsplit("_", 1)[-1], value, channel))
+            for name, domain in assessment.get("domains", {}).items():
+                for channel, summary in {"all_rotors": domain["all_rotors"], **domain["rotors"]}.items():
+                    for key in ("status", "active_s", "known_s", "unknown_s", "outside_s"):
+                        output.writerow((f"domain.{name}.{key}", "1" if key == "status" else "s",
+                                         summary[key], channel))
+                    for load, value in summary["outside_load_fraction"].items():
+                        output.writerow((f"domain.{name}.outside_{load}_fraction", "1", value, channel))
         if render is not None and level == "full":
             render(staging, history, config)
         if cancelled():

@@ -9,9 +9,14 @@ from pathlib import Path
 import numpy as np
 
 from amphisim.propeller import PropellerMap, PropellerParams
+from amphisim.propeller.exit import ExitCurve, FR_STRATEGY_RANGE
+from amphisim.propeller.near_water import NearWaterTable
 from amphisim.propeller.static_map import StaticTable
 
 REFERENCE_TABLE_ID = "static_reference_v1"
+# Hash the five columns in alphabetical name order as little-endian float64.
+_REFERENCE_COLUMNS = ("rpm_grid", "thrust_air_N", "thrust_water_N", "torque_air_Nm", "torque_water_Nm")
+_REFERENCE_DATA_SHA256 = "cdce2c744a127d9a7cc31203b04dc0df90c2cc40f73945543a02631e595ffad2"
 _REFERENCE_PARAMS = PropellerParams(0.1778, 0.1143, 2, 0.107, 0.15, 0.76, 0.005)
 _REFERENCE_FLUIDS = {
     "air_density_kg_m3": 1.225,
@@ -22,7 +27,12 @@ _REFERENCE_FLUIDS = {
 
 
 def load_reference_map(project_root: Path, propeller: dict, environment: dict) -> PropellerMap:
-    """Check the fixed table against the resolved propeller and fluid inputs."""
+    """Load the fixed map for callers that only need the numerical model."""
+    return load_reference_calibration(project_root, propeller, environment)[0]
+
+
+def load_reference_calibration(project_root: Path, propeller: dict, environment: dict) -> tuple[PropellerMap, dict]:
+    """Check the fixed five-column table and return its source snapshot."""
     params = PropellerParams(**propeller["params"])
     if propeller["id"] != "prop_7x45" or replace(params, band_m=_REFERENCE_PARAMS.band_m) != _REFERENCE_PARAMS:
         raise ValueError(f"{REFERENCE_TABLE_ID} requires the reference prop_7x45 parameters")
@@ -38,42 +48,68 @@ def load_reference_map(project_root: Path, propeller: dict, environment: dict) -
     try:
         content = path.read_bytes()
         data = json.loads(content)
+        if not isinstance(data, dict) or data.keys() != set(_REFERENCE_COLUMNS):
+            raise ValueError("expected the five reference columns")
+        columns = np.asarray([data[name] for name in _REFERENCE_COLUMNS], dtype="<f8")
         table = StaticTable(
-            np.asarray(data["rpm_grid"], dtype=np.float64),
-            np.asarray([data["thrust_air_N"], data["thrust_water_N"]], dtype=np.float64),
-            np.asarray([data["torque_air_Nm"], data["torque_water_Nm"]], dtype=np.float64),
+            columns[0], columns[1:3], columns[3:5],
         )
         if not np.array_equal(table.rpm_grid, np.arange(0.0, 40001.0, 100.0)):
             raise ValueError("expected reference grid 0–40000 rpm in increments of 100 rpm")
+        if sha256(columns.tobytes()).hexdigest() != _REFERENCE_DATA_SHA256:
+            raise ValueError("numerical digest does not match the fixed BEMT reference")
     except (OSError, KeyError, TypeError, ValueError, OverflowError) as error:
         raise ValueError(f"invalid static map {relative}: {error}") from error
-    return PropellerMap(params, table, environment["air_density_kg_m3"],
-                        environment["water_density_kg_m3"], sha256(content).hexdigest())
+    digest = sha256(content).hexdigest()
+    model = PropellerMap(params, table, environment["air_density_kg_m3"],
+                         environment["water_density_kg_m3"], digest)
+    grid = table.rpm_grid
+    source = {
+        "id": REFERENCE_TABLE_ID, "sha256": digest, "source_kind": "bemt_theory",
+        "grid_rpm": grid[[0, -1]].tolist(), "count": len(grid), "step_rpm": float(grid[1] - grid[0]),
+        "propeller_id": propeller["id"], "residual_report": None,
+        "measured_rpm": {"air": None, "water": None},
+        "fluids": {medium: {key: environment[f"{medium}_{key}"]
+                            for key in ("density_kg_m3", "viscosity_Pas")} for medium in ("air", "water")},
+    }
+    return model, source
 
 
-def load_exit_curve(project_root: Path):
-    """Read the fixed unloading calibration outside the numerical loop."""
-    from amphisim.propeller.exit import ExitCurve
+def load_exit_curve(project_root: Path) -> ExitCurve:
+    return load_exit_calibration(project_root)[0]
 
+
+def load_exit_calibration(project_root: Path) -> tuple[ExitCurve, dict]:
+    """Read the fixed unloading calibration and describe its external curve."""
     root = project_root.resolve()
     name = "configs/calibrations/exit_reference_v1.json"
     path = (root / name).resolve()
     if not path.is_relative_to(root / "configs"):
         raise ValueError(f"table resource escapes configs: {name}")
     try:
-        values = json.loads(path.read_text(encoding="utf-8"))
-        return ExitCurve(values["fr"], values["x"], values["wT"], values["wQ"])
+        content = path.read_bytes()
+        values = json.loads(content)
+        curve = ExitCurve(values["fr"], values["x"], values["wT"], values["wQ"])
+        return curve, {
+            "id": "exit_reference_v1", "sha256": sha256(content).hexdigest(), "active": True,
+            "reference_radius_m": 0.064, "coordinates": ["scaled_clearance_over_radius", "Fr"],
+            "fr_reference": curve.fr_train, "fr_strategy_range": list(FR_STRATEGY_RANGE),
+            "coordinate_range": curve.x[[0, -1]].tolist(),
+        }
     except (OSError, KeyError, TypeError, ValueError) as error:
         raise ValueError(f"invalid exit curve {name}: {error}") from error
 
 
 def load_near_water(project_root: Path, mode: str, air_density: float = 1.225, *,
-                    calibration_id: str = "near_water_bai_v1"):
-    """Read Bai coefficients only for an enabled, supported profile."""
-    from amphisim.propeller.near_water import NearWaterTable
+                    calibration_id: str = "near_water_bai_v1") -> NearWaterTable | None:
+    return load_near_water_calibration(project_root, mode, air_density, calibration_id=calibration_id)[0]
 
+
+def load_near_water_calibration(project_root: Path, mode: str, air_density: float, *,
+                                calibration_id: str) -> tuple[NearWaterTable | None, dict]:
+    """Read Bai coefficients only for an enabled, supported profile."""
     if mode == "off":
-        return None
+        return None, {"active": False}
     if mode not in {"bai025", "bai056"}:
         raise ValueError("unknown near-water profile")
     root = project_root.resolve()
@@ -84,9 +120,17 @@ def load_near_water(project_root: Path, mode: str, air_density: float = 1.225, *
     if not path.is_relative_to(root / "configs"):
         raise ValueError(f"table resource escapes configs: {name}")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        content = path.read_bytes()
+        data = json.loads(content)
         row = data["profiles"][mode]
-        return NearWaterTable.from_coefficients(data["height_over_radius"], row["rpm"], row["radius_m"],
-                                               row["thrust_coefficient"], row["torque_coefficient"], air_density)
+        table = NearWaterTable.from_coefficients(data["height_over_radius"], row["rpm"], row["radius_m"],
+                                                row["thrust_coefficient"], row["torque_coefficient"], air_density)
+        return table, {
+            "id": calibration_id, "profile": mode, "sha256": sha256(content).hexdigest(),
+            "active": True, "reference_radius_m": row["radius_m"],
+            "coordinates": ["background_clearance_over_radius", "disk_loading_N_m2"],
+            "height_range": table.height_ratio[[0, -1]].tolist(),
+            "disk_loading_range_N_m2": table.disk_loading[[0, -1]].tolist(),
+        }
     except (OSError, KeyError, TypeError, ValueError) as error:
         raise ValueError(f"invalid near-water table {name}: {error}") from error

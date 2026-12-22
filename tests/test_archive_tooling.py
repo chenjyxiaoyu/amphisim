@@ -42,6 +42,19 @@ class ArchiveToolingTests(unittest.TestCase):
                 paths[level] = destination
             move(inputs, root / "inputs-moved")
             full, trajectory, summary = [open_archive(path) for path in paths.values()]
+            for archive in (trajectory, summary):
+                self.assertEqual(archive.assessment["domains"], full.assessment["domains"])
+            domains = full.assessment["domains"]
+            self.assertEqual(domains["measured_air_rpm"]["all_rotors"]["status"], "unknown")
+            self.assertIsNone(domains["measured_water_rpm"]["all_rotors"]["outside_s"])
+            self.assertIsNotNone(domains["current_limited"]["all_rotors"]["outside_s"])
+            self.assertEqual(domains["entry_depth"]["all_rotors"]["status"], "not_applicable")
+            summary_path = paths["summary"] / "assessment.json"
+            legacy_report = dict(summary.assessment)
+            legacy_report.pop("domains")
+            summary_path.write_text(json.dumps(legacy_report), encoding="utf-8")
+            legacy = open_archive(paths["summary"]).assessment["domains"]
+            self.assertEqual(legacy["rpm_lookup"]["all_rotors"]["reason"], "legacy_archive_no_domain_evidence")
             inventory = full.config["manifest"]["inventory"]
             self.assertEqual(len(inventory), 125)
             self.assertEqual(inventory["velocity_world_mps"]["unit"], "m/s")

@@ -9,6 +9,7 @@ from zipfile import BadZipFile
 
 import numpy as np
 
+from amphisim.results.domains import unknown_domains
 from amphisim.results.inventory import validate_inventory
 from amphisim.results.schema import AUXILIARY_FIELDS, WAKE_FIELDS, fields_for
 
@@ -128,6 +129,8 @@ def open_archive(path: str | Path) -> Archive:
         level = config.get("recording_level", "full")
         if level not in {"full", "trajectory", "summary"}:
             raise ValueError(f"unsupported recording level: {level}")
+        if "domains" not in assessment:
+            assessment["domains"] = unknown_domains(config["rotor_ids"], "legacy_archive_no_domain_evidence")
         if level == "summary":
             if (directory / "history.npz").exists() or "history" in config["manifest"]:
                 raise ValueError("summary contains undeclared history")

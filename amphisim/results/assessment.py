@@ -3,11 +3,20 @@
 import numpy as np
 
 from amphisim.results.crossing import detect_crossings
+from amphisim.results.domains import assess_domains, unknown_domains
 from amphisim.results.still_water import assess_still
 
 
 def assess(history, manifest: dict) -> dict:
-    """Evaluate numeric health, trim, and trajectory limits without re-running physics."""
+    """Evaluate numeric health and evidence domains without re-running physics."""
+    report = _assess_acceptance(history, manifest)
+    resolved = manifest["resolved_config"]
+    report["domains"] = (assess_domains(history, resolved) if manifest["status"] == "complete" else
+                         unknown_domains(resolved.get("rotor_ids", ()), "incomplete_run"))
+    return report
+
+
+def _assess_acceptance(history, manifest: dict) -> dict:
     scenario = manifest["resolved_config"]["scenario"]
     if scenario["crossing"] != "hover":
         return assess_still(history, manifest)

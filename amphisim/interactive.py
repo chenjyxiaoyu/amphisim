@@ -232,7 +232,11 @@ def main():
         popup.title("Result diagnostics")
         text = tk.Text(popup, width=88, height=30)
         text.pack(fill="both", expand=True)
-        text.insert("1.0", json.dumps(completed, indent=2, ensure_ascii=False))
+        domains = completed.get("domains", {})
+        unknown = [name for name, domain in domains.items() if domain["all_rotors"]["status"] == "unknown"]
+        if unknown:
+            text.insert("end", "适用域未知 " + "、".join(unknown) + "\n\n")
+        text.insert("end", json.dumps(completed, indent=2, ensure_ascii=False))
         text.configure(state="disabled")
 
     def replay_result():

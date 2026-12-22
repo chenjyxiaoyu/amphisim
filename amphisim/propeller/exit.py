@@ -8,6 +8,9 @@ from numpy.typing import ArrayLike
 from amphisim.core.types import constant_array
 
 
+FR_STRATEGY_RANGE = (0.7, 1.5)
+
+
 @dataclass(frozen=True, slots=True)
 class ExitCurve:
     fr_train: float
@@ -33,9 +36,10 @@ class ExitCurve:
             or not np.isfinite(ref).all() or np.any(ref < 0)):
             raise ValueError("invalid exit curve query")
         fr = np.maximum(ref, 1) / 60 * np.sqrt(radius_m / gravity_mps2)
-        out = (fr < 0.7) | (fr > 1.5)
-        effective = np.clip(fr, 0.7, 1.5) if strategy == "edge" else fr
-        effective = np.where(ref == 0, 0.7, effective)
+        fr_min, fr_max = FR_STRATEGY_RANGE
+        out = (fr < fr_min) | (fr > fr_max)
+        effective = np.clip(fr, fr_min, fr_max) if strategy == "edge" else fr
+        effective = np.where(ref == 0, fr_min, effective)
         x = h / radius_m * self.fr_train / effective
         target = np.stack([np.interp(x, self.x, values) for values in
                            (self.thrust_weight, self.torque_weight)], axis=-1)

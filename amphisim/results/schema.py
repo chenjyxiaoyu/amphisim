@@ -154,6 +154,7 @@ WET_AUXILIARY_FIELDS = MappingProxyType({
     "entry_depth_outside_history": Field("1", "entry calibration outside depth range", (4,), "bool"),
 })
 WAVE_AUXILIARY_FIELDS = MappingProxyType({
+    "near_water_applicable": Field("1", "near-water correction applicability gate", (4,), "bool"),
     "wake_pit_depth_m": Field("m", "nonnegative adopted downwash depth at hubs", (4,)),
     "vortex_width_m": Field("m", "active vortex source width", (4,)),
     "air_wake_force_N": Field("N", "source force equivalent of next-state pressure head", (4,)),

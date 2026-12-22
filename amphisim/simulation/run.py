@@ -167,6 +167,7 @@ def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
                 blade_film_inertia_kg_m2=water.film.inertia_kg_m2, blade_film_torque_Nm=water.film.torque_Nm,
                 near_thrust_N=water.near.thrust_increment_N, near_torque_Nm=water.near.torque_increment_Nm,
                 near_outside=water.near.height_clipped | water.near.loading_clipped,
+                near_water_applicable=water.near.applicable,
             )
     return row, tuple(term_id for batch in terms for term_id in batch.ids)
 
