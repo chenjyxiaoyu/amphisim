@@ -1,0 +1,143 @@
+"""Bind scenario capabilities and prepare immutable inputs before running."""
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+import re
+from types import MappingProxyType
+
+import numpy as np
+
+from amphisim.configuration import ResolvedConfig
+from amphisim.core.clock import FixedClock
+
+type Capability = tuple[str, str | bool]
+type Implementation = Callable[..., object]
+
+# Register concrete implementations here as their numerical modules land.
+_IMPLEMENTATIONS: Mapping[Capability, Implementation] = MappingProxyType({})
+
+
+class MissingCapabilities(ValueError):
+    def __init__(self, scenario_id: str, missing: tuple[Capability, ...]):
+        self.scenario_id = scenario_id
+        self.missing = missing
+        details = ", ".join(f"{key}={value}" for key, value in missing)
+        super().__init__(f"scenario {scenario_id!r} has unimplemented capabilities: {details}")
+
+
+def _requested(snapshot: dict) -> tuple[Capability, ...]:
+    scenario = snapshot["scenario"]
+    models = snapshot["effective_models"]
+    result = [
+        ("rigid_body", "numpy"), ("motion_mode", scenario["motion_mode"]),
+        ("powertrain", "shared_bus"), ("static_map", models["static_map"]),
+        ("trim", models["trim"]), ("reference_mode", scenario["reference"]["reference_mode"]),
+        ("control_mode", scenario["control_mode"]), ("observation_mode", scenario["observation_mode"]),
+        ("allocation", models["allocation"]), ("recording.level", scenario["recording"]["level"]),
+    ]
+    if scenario["recording"]["plots"]:
+        result.append(("recording.plots", True))
+    if scenario["horizontal_position_hold"]:
+        result.append(("horizontal_position_hold", True))
+    if scenario["near_water_model"] != "off":
+        result.append(("near_water_model", scenario["near_water_model"]))
+    # Hover uses the air-only propulsion path. A near-water hover still
+    # needs surface sampling to compute clearance.
+    if scenario["crossing"] != "hover" or scenario["near_water_model"] != "off" or scenario["wake_model"] != "off":
+        result.append(("water_surface.mode", snapshot["environment"]["water_surface"]["mode"]))
+    if scenario["wake_model"] != "off":
+        result.append(("wake_model", scenario["wake_model"]))
+    for key in ("blade_film_inertia", "blade_film_torque"):
+        if scenario[key]:
+            result.append((key, True))
+    if scenario["crossing"] != "hover":
+        for key in ("buoyancy_model", "wave_load_model", "hull_hydro_model", "rotor_transition_model"):
+            result.append((key, scenario[key]))
+        if scenario["hull_film_model"] != "off":
+            result.append(("hull_film_model", scenario["hull_film_model"]))
+        for key in ("direction", "disk", "water_rate"):
+            result.append((key, models[key]))
+        if scenario["hull_hydro_model"] == "sectional":
+            result.append(("rotational_inertia", models["rotational_inertia"]))
+        transition = scenario["transition"]
+        if scenario["crossing"] == "exit" or models["direction"] == "local":
+            result.append(("transition.depth_law", transition["depth_law"]))
+        if scenario["crossing"] == "entry" or models["direction"] == "local":
+            result.append(("transition.entry_model", transition["entry_model"]))
+        if transition["entry_model"] == "ventilation":
+            for key in ("ventilation", "cavitation"):
+                if transition[key] != "off":
+                    result.append((f"transition.{key}", transition[key]))
+    return tuple(result)
+
+
+def required_capabilities(config: ResolvedConfig) -> tuple[Capability, ...]:
+    """List the branches that must have concrete implementations."""
+    return _requested(config.snapshot())
+
+
+def _freeze(value):
+    if isinstance(value, dict):
+        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return tuple(map(_freeze, value))
+    return value
+
+
+def _constant_array(values) -> np.ndarray:
+    array = np.asarray(values, dtype=np.float64)
+    # Bytes own the backing store so even setflags(write=True) cannot
+    # expose mutable shared memory.
+    return np.frombuffer(array.tobytes(), dtype=array.dtype).reshape(array.shape)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class PreparedModel:
+    _config: ResolvedConfig
+    experiment_name: str | None
+    configuration: Mapping
+    implementations: Mapping[Capability, Implementation]
+    clock: FixedClock
+    rotor_positions_m: np.ndarray
+    inertia_com_kg_m2: np.ndarray
+
+    def manifest(self) -> dict:
+        result = self._config.snapshot()
+        result["experiment_name"] = self.experiment_name
+        result["active_capabilities"] = dict(self.implementations.keys())
+        return result
+
+
+def prepare(
+    config: ResolvedConfig, resources: str | Path, *,
+    implementations: Mapping[Capability, Implementation] | None = None,
+    experiment_name: str | None = None,
+) -> PreparedModel:
+    """Bind stateless implementations to constants. Each run owns its mutable state."""
+    if resources == "" or Path(resources).resolve() != config.resource_root:
+        raise ValueError("resource root must match the root used to resolve the scenario")
+    snapshot = config.snapshot()
+    scenario_id = snapshot["scenario_id"]
+    if experiment_name is not None and (
+        not re.fullmatch(r"[A-Za-z0-9_-]+", experiment_name) or experiment_name == scenario_id
+    ):
+        raise ValueError("experiment_name must be a safe ID distinct from scenario_id")
+    registry = dict(_IMPLEMENTATIONS)
+    if implementations is not None:
+        registry.update(implementations)
+    required = _requested(snapshot)
+    missing = tuple(key for key in required if not callable(registry.get(key)))
+    if missing:
+        raise MissingCapabilities(scenario_id, missing)
+    timing = snapshot["scenario"]["timing"]
+    clock = FixedClock.from_periods(
+        timing["dt_s"], timing["duration_s"], snapshot["effective_models"]["wake_period_s"],
+    )
+    vehicle = snapshot["vehicle"]
+    return PreparedModel(
+        config, experiment_name, _freeze(snapshot),
+        MappingProxyType({key: registry[key] for key in required}), clock,
+        _constant_array([rotor["position_mount_m"] for rotor in vehicle["rotors"]]),
+        _constant_array(vehicle["mass_properties"]["inertia_com_kg_m2"]),
+    )
