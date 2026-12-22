@@ -1,9 +1,16 @@
 """Per-rotor direction dwell and frozen deep-water reference candidates."""
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from statistics import median
 
 import numpy as np
+
+from amphisim.propeller.entry import density_target, wet_fraction
+from amphisim.propeller.exit import ExitCurve
+
+if TYPE_CHECKING:
+    from amphisim.propeller.model import PropellerMap
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,3 +98,55 @@ def classify(
     return DirectionSample(regime, reason, DirectionState(
         direction, pending, since, deep_since, ref, valid, samples, deep_samples,
     ))
+
+
+@dataclass(frozen=True, slots=True)
+class TransitionLoads:
+    T_N: np.ndarray
+    Q_Nm: np.ndarray
+    target: np.ndarray
+    used: np.ndarray
+    next_weight: np.ndarray
+    fr: np.ndarray
+    fr_outside: np.ndarray
+    rpm_clipped: np.ndarray
+    entry_outside: np.ndarray
+
+
+def evaluate(
+    propeller: "PropellerMap", curve: ExitCurve, rpm, reference_rpm, regime,
+    clearance_m, dt_s: float, *, gravity_mps2: float = 9.80665,
+    strategy: str = "edge", previous_weight=None, memory_scale: float = 0.0,
+    background_clearance_m=None, vortex_reference_m=0.0,
+) -> TransitionLoads:
+    """Evaluate hub loads at actual rpm; return memory separately for the next step."""
+    rpm, h, ref, state = np.broadcast_arrays(np.asarray(rpm, dtype=float), np.asarray(clearance_m, dtype=float),
+                                              np.asarray(reference_rpm, dtype=float), np.asarray(regime))
+    if (not np.isfinite([dt_s, memory_scale]).all() or dt_s <= 0 or memory_scale < 0
+        or np.any(rpm < 0) or not np.isin(state, ("dry", "submerged", "entering", "exiting", "undecided")).all()):
+        raise ValueError("invalid transition state")
+    radius, band = propeller.params.D / 2, propeller.params.band_m
+    exit_h = h - vortex_reference_m if memory_scale > 0 or background_clearance_m is None else background_clearance_m
+    exit_weight, fr, outside = curve.target(exit_h, ref, radius_m=radius, gravity_mps2=gravity_mps2,
+                                            band_m=band, strategy=strategy)
+    entry, entry_outside = density_target(h, radius, band, propeller.air_density_kg_m3, propeller.water_density_kg_m3)
+    scalar = np.where(state == "submerged", 1.0, np.where(state == "dry", 0.0, wet_fraction(h, band)))
+    scalar = np.where(state == "entering", entry, scalar)
+    target = np.where((state == "exiting")[..., None], exit_weight, scalar[..., None])
+    target = np.broadcast_to(target, (*rpm.shape, 2)).copy()
+    if memory_scale == 0 or previous_weight is None:
+        used = target.copy()
+        next_weight = target.copy()
+    else:
+        previous = np.asarray(previous_weight, dtype=float)
+        if previous.shape != target.shape or not np.isfinite(previous).all() or np.any((previous < 0) | (previous > 1)):
+            raise ValueError("previous rotor weights must match the target shape and lie in [0, 1]")
+        ceiling = np.clip(2 * (1 - np.maximum(h, 0) / radius), 0, 1)
+        used = np.minimum(previous, ceiling[..., None])
+        tau = memory_scale * np.sqrt(radius / gravity_mps2) * (0.25 + 0.5 * (target > used))
+        next_weight = used + (target - used) * (-np.expm1(-dt_s / tau))
+    air, water = propeller.lookup(rpm, "air"), propeller.lookup(rpm, "water")
+    return TransitionLoads(air.T_N + used[..., 0] * (water.T_N - air.T_N),
+                           air.Q_Nm + used[..., 1] * (water.Q_Nm - air.Q_Nm),
+                           target, used, next_weight, fr, outside, air.rpm_clipped,
+                           entry_outside & (state == "entering"))

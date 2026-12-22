@@ -48,3 +48,19 @@ def load_reference_map(project_root: Path, propeller: dict, environment: dict) -
         raise ValueError(f"invalid static map {relative}: {error}") from error
     return PropellerMap(params, table, environment["air_density_kg_m3"],
                         environment["water_density_kg_m3"], sha256(content).hexdigest())
+
+
+def load_exit_curve(project_root: Path):
+    """Read the fixed unloading calibration outside the numerical loop."""
+    from amphisim.propeller.exit import ExitCurve
+
+    root = project_root.resolve()
+    name = "configs/calibrations/exit_reference_v1.json"
+    path = (root / name).resolve()
+    if not path.is_relative_to(root / "configs"):
+        raise ValueError(f"table resource escapes configs: {name}")
+    try:
+        values = json.loads(path.read_text(encoding="utf-8"))
+        return ExitCurve(values["fr"], values["x"], values["wT"], values["wQ"])
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"invalid exit curve {name}: {error}") from error
