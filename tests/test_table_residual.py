@@ -35,3 +35,24 @@ class ResidualTest(unittest.TestCase):
             (path/"publication.json").write_text('{"id":"corrupt"}')
             with self.assertRaises(ValueError):
                 verify_cache(path,self.spec)
+
+    def test_changed_payload_and_stale_geometry_cannot_be_reused(self):
+        from hashlib import sha256
+        from amphisim.calibration.rebuild import fingerprint, TABLE_ID
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            table, residuals = path/"table.npz", path/"station_residuals.npz"
+            rpm = np.array([0.,40000.])
+            np.savez(table,rpm=rpm,thrust=[[0.,1.],[0.,2.]],torque=[[0.,.1],[0.,.2]])
+            np.savez(residuals,rpm=rpm,residuals=np.zeros((2,2,61,2)))
+            metadata = {"id":TABLE_ID,"status":"published","spec":self.spec,
+                        "spec_sha256":fingerprint(self.spec),"table_sha256":sha256(table.read_bytes()).hexdigest(),
+                        "residual_sha256":sha256(residuals.read_bytes()).hexdigest()}
+            (path/"publication.json").write_text(json.dumps(metadata))
+            self.assertEqual(verify_cache(path,self.spec)[0].rpm_grid[-1],40000.)
+            with self.assertRaisesRegex(ValueError,"provenance"):
+                verify_cache(path,{**self.spec,"stations":62})
+            table.write_bytes(table.read_bytes()+b"corrupt")
+            with self.assertRaisesRegex(ValueError,"provenance"):
+                verify_cache(path,self.spec)
