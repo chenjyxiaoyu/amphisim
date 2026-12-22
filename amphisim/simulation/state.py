@@ -17,6 +17,7 @@ class RunState:
     wet_reference_valid: NDArray[np.bool_]
     step: int = 0
     previous_bus_V: float | None = None
+    height_integral_m_s: float = 0.0
 
     def __post_init__(self) -> None:
         if isinstance(self.step, bool) or not isinstance(self.step, Integral) or self.step < 0:

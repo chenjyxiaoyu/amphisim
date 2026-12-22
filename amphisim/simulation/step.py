@@ -1,4 +1,4 @@
-"""One fixed-duty dry-air step from committed inputs to a validated sample."""
+"""One dry-air step from committed inputs to a validated sample."""
 
 from dataclasses import dataclass, field
 from math import tau
@@ -6,6 +6,7 @@ from math import tau
 import numpy as np
 from numpy.typing import NDArray
 
+from amphisim.control.command import AirCommand
 from amphisim.control.observations import Observation
 from amphisim.core.types import BodyLoads, BodySolution, BodyState, Reference, constant_array
 from amphisim.motor import ElectricalStep, advance as advance_motor
@@ -36,6 +37,8 @@ class StepView:
     electrical: ElectricalStep
     loads: BodyLoads
     body_solution: BodySolution
+    control_updated: bool
+    control_command: AirCommand | None
 
 
 class StepError(RuntimeError):
@@ -65,13 +68,15 @@ def step(
     advance: bool,
 ) -> tuple[StepView, RunState]:
     """Evaluate t[k] and return a candidate for k+1, or the same state for a sample-only call."""
-    bindings = model.fixed_step
+    bindings = model.air_step
     if bindings is None:
-        raise ValueError("single stepping requires a model prepared with fixed_duty=True")
+        raise ValueError("single stepping requires prepared dry-air bindings")
     index = state.step
     if index > model.clock.intervals or (advance and index == model.clock.intervals):
         raise ValueError("cannot advance beyond the configured final sample")
     time_s = model.clock.time_s(index)
+    if reference is None and model.reference is not None:
+        reference = model.reference(time_s)
     if reference is not None and not np.isclose(reference.t_s, time_s, atol=1e-12, rtol=0):
         raise ValueError("reference time must match the current sample")
     dt_s = model.clock.dt_s
@@ -90,7 +95,17 @@ def step(
     pulse = model.pulse_load(time_s)
 
     observation = bindings.observe(state.body, speed)
-    command = bindings.command(state.duty)
+    integral = state.height_integral_m_s
+    control_command = None
+    if model.pid is None:
+        command = bindings.command(state.duty)
+    elif index % model.clock.control_stride == 0:
+        control_command, integral = model.pid(
+            observation, reference, integral, model.clock.control_period_s,
+        )
+        command = control_command.duty
+    else:
+        command = state.duty
     duty = state.duty if command is state.duty else constant_array(command)
     electrical = advance_motor(
         duty, speed, propeller.Q_Nm, dt_s, model.powertrain, model.shaft_layout,
@@ -117,9 +132,11 @@ def step(
     if next_body is not None:
         _validate_body(next_body, index, time_s, "body_candidate")
 
-    view = StepView(time_s, state, reference, points, propeller, observation, duty, electrical, loads, body)
+    view = StepView(time_s, state, reference, points, propeller, observation, duty, electrical, loads, body,
+                    control_command is not None, control_command)
     if next_body is None:
         return view, state
     candidate = RunState(next_body, electrical.shaft.omega_next_radps, duty,
-                         state.wet_reference_valid, step=index + 1, previous_bus_V=electrical.bus.bus_V)
+                         state.wet_reference_valid, step=index + 1, previous_bus_V=electrical.bus.bus_V,
+                         height_integral_m_s=integral)
     return view, candidate

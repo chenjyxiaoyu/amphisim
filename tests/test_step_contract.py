@@ -95,8 +95,8 @@ class StepContractTests(unittest.TestCase):
                 return fn(*args, **kwargs)
             return call
 
-        bindings = model.fixed_step
-        traced_model = replace(model, fixed_step=replace(
+        bindings = model.air_step
+        traced_model = replace(model, air_step=replace(
             bindings, lookup_air=traced("propeller", bindings.lookup_air),
             observe=traced("observation", bindings.observe), command=traced("command", bindings.command),
             solve_bus=traced("bus", bindings.solve_bus),
@@ -136,12 +136,12 @@ class StepContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "final sample"):
             step(model, terminal, None, Workspace(), advance=True)
 
-        source = model.fixed_step.solve_bus
+        source = model.air_step.solve_bus
 
         def unverified_bus(*args, **kwargs):
             return replace(source(*args, **kwargs), residual_V=0.1)
 
-        broken = replace(model, fixed_step=replace(model.fixed_step, solve_bus=unverified_bus))
+        broken = replace(model, air_step=replace(model.air_step, solve_bus=unverified_bus))
         with self.assertRaises(StepError) as failed:
             step(broken, initial, None, Workspace(), advance=True)
         self.assertEqual((failed.exception.step, failed.exception.time_s, failed.exception.channel),

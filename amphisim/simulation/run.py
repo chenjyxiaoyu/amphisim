@@ -65,6 +65,8 @@ def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
         "T": view.propeller.T_N,
         "Q": view.propeller.Q_Nm,
         "duty": view.duty,
+        "control_updated": view.control_updated,
+        "height_integral_m_s": view.current.height_integral_m_s,
         "I": bus.I_A,
         "Ibat": bus.pack_A,
         "bus": bus.bus_V,
@@ -94,8 +96,8 @@ def simulate(
     recorder_factory: Callable[[int], Recorder] = Recorder,
 ) -> RunResult:
     """Run from trim through the final sample, publishing each candidate after its write."""
-    if model.fixed_step is None:
-        raise ValueError("simulation requires a model prepared with fixed_duty=True")
+    if model.air_step is None:
+        raise ValueError("simulation requires prepared dry-air bindings")
     started = perf_counter_ns()
     phase_ns = dict.fromkeys(("initialize", "record_setup", "cancel_check", "step", "record",
                               "commit", "progress", "history", "total"), 0)

@@ -75,8 +75,7 @@ class StaticMapTests(unittest.TestCase):
 
     def test_prepared_map_is_immutable_and_cites_its_input(self):
         config = ScenarioResolver(ROOT).resolve("hover")
-        other = {key: lambda: None for key in required_capabilities(config) if key[0] != "static_map"}
-        model = prepare(config, ROOT, implementations=other)
+        model = prepare(config, ROOT, fixed_duty=True)
         propeller = model.propeller_map
         self.assertIsNotNone(propeller)
         for values in (propeller.table.rpm_grid, propeller.table.thrust_N, propeller.table.torque_Nm):

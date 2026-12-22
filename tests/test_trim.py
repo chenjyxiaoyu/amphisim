@@ -19,9 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def prepare_hover(root=ROOT, overrides=None):
     config = ScenarioResolver(root).resolve("hover", overrides=overrides)
-    later = {"reference_mode", "control_mode", "observation_mode", "allocation", "recording.level", "recording.plots"}
-    stubs = {key: lambda: None for key in required_capabilities(config) if key[0] in later}
-    return prepare(config, root, implementations=stubs)
+    return prepare(config, root, fixed_duty=True)
 
 
 class AirTrimTests(unittest.TestCase):

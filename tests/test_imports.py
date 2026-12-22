@@ -51,6 +51,7 @@ class ImportTests(unittest.TestCase):
                         with self.subTest(module=name, dependency=target):
                             if name == "amphisim.simulation.build" and target in {
                                 "amphisim.simulation.initialize", "amphisim.simulation.initialize.trim_air",
+                                "amphisim.simulation.reference", "amphisim.simulation.reference.HoverReference",
                             }:
                                 # Assembly binds the startup strategy, with no reverse import.
                                 continue

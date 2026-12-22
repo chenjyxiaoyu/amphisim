@@ -12,13 +12,16 @@ import numpy as np
 from amphisim.backends.numpy_backend import solve
 from amphisim.calibration.build_tables import REFERENCE_TABLE_ID, load_reference_map
 from amphisim.configuration import ResolvedConfig
-from amphisim.control.command import hold_duty
+from amphisim.control.allocation import x_pid_mixer
+from amphisim.control.command import AirCommand, AirCommandMap, hold_duty
+from amphisim.control.controller import AirPID
 from amphisim.control.observations import Observation, sample_ideal
 from amphisim.core.clock import FixedClock
-from amphisim.core.types import BodyState, LoadTerms, constant_array
+from amphisim.core.types import BodyState, LoadTerms, Reference, constant_array
 from amphisim.motor import BatteryParams, BusSolution, MotorParams, SharedBus, solve_shared_bus
 from amphisim.propeller import PropellerLoad, PropellerMap
 from amphisim.simulation.initialize import trim_air
+from amphisim.simulation.reference import HoverReference
 from amphisim.vehicle.assembly import angular_damping_term, pulse_term
 from amphisim.vehicle.definition import DryBody, Geometry, ShaftLayout
 
@@ -32,6 +35,9 @@ _IMPLEMENTATIONS: Mapping[Capability, Implementation] = MappingProxyType({
     ("static_map", "tabulated"): PropellerMap.lookup,
     ("trim", "air_symmetric"): trim_air,
     ("control_mode", "fixed_duty"): hold_duty,
+    ("control_mode", "air_pid"): AirPID.compute,
+    ("allocation", "air_pid_bounded"): x_pid_mixer,
+    ("reference_mode", "hover_constant"): HoverReference,
     ("observation_mode", "ideal"): sample_ideal,
     ("motion_mode", "free"): partial(solve, mode="free"),
     ("motion_mode", "locked"): partial(solve, mode="locked"),
@@ -92,9 +98,18 @@ def _requested(snapshot: dict, *, fixed_duty: bool = False) -> tuple[Capability,
             for key in ("ventilation", "cavitation"):
                 if transition[key] != "off":
                     result.append((f"transition.{key}", transition[key]))
+    dry = trim == "air_symmetric" and models["static_map"] == "tabulated" and not any(
+        key in {"water_surface.mode", "blade_film_inertia", "blade_film_torque"} for key, _ in result
+    )
+    if (not fixed_duty and dry and scenario["control_mode"] == "pid"
+        and scenario["observation_mode"] == "ideal" and models["allocation"] == "bus_checked"):
+        overridden = {"reference_mode", "control_mode", "allocation", "recording.level",
+                      "recording.plots", "horizontal_position_hold"}
+        result = [(key, value) for key, value in result if key not in overridden]
+        result.extend((("reference_mode", "hover_constant"), ("control_mode", "air_pid"),
+                       ("allocation", "air_pid_bounded")))
     if fixed_duty:
-        if (trim != "air_symmetric" or models["static_map"] != "tabulated"
-            or any(key in {"water_surface.mode", "blade_film_inertia", "blade_film_torque"} for key, _ in result)):
+        if not dry:
             raise ValueError("fixed-duty stepping requires the dry-air symmetric trim and tabulated map")
         skipped = {"reference_mode", "control_mode", "observation_mode", "allocation",
                    "recording.level", "recording.plots", "horizontal_position_hold"}
@@ -118,7 +133,7 @@ def _freeze(value):
 
 
 @dataclass(frozen=True, slots=True)
-class FixedDutyBindings:
+class AirStepBindings:
     lookup_air: Callable[[np.ndarray], PropellerLoad]
     observe: Callable[[BodyState, np.ndarray], Observation]
     command: Callable[[np.ndarray], np.ndarray]
@@ -140,13 +155,18 @@ class PreparedModel:
     propeller_map: PropellerMap | None
     powertrain: SharedBus
     shaft_layout: ShaftLayout
-    fixed_step: FixedDutyBindings | None
+    air_step: AirStepBindings | None
+    pid: Callable[[Observation, Reference, float, float], tuple[AirCommand, float]] | None
+    reference: HoverReference | None
     body_solver: Implementation
     pulse_load: Callable[[float], LoadTerms]
 
     def manifest(self) -> dict:
         result = self._config.snapshot()
         result["experiment_name"] = self.experiment_name
+        if self.pid is not None:
+            result["control_clock"] = {"period_s": self.clock.control_period_s,
+                                       "stride": self.clock.control_stride}
         result["active_capabilities"] = dict(self.implementations.keys())
         if self.propeller_map is not None:
             result["static_table"] = {
@@ -181,6 +201,7 @@ def prepare(
     timing = scenario["timing"]
     clock = FixedClock.from_periods(
         timing["dt_s"], timing["duration_s"], snapshot["effective_models"]["wake_period_s"],
+        timing.get("control_period_s"),
     )
     vehicle = snapshot["vehicle"]
     rotor_positions = constant_array([rotor["position_mount_m"] for rotor in vehicle["rotors"]])
@@ -228,8 +249,38 @@ def prepare(
     body_solver = registry[motion]
     if body_solver is _IMPLEMENTATIONS[motion]:
         body_solver = partial(registry[("rigid_body", "numpy")], mode=scenario["motion_mode"])
-    fixed_step = None
-    if fixed_duty:
+    air_step = None
+    pid = None
+    reference = None
+    pid_key = ("control_mode", "air_pid")
+    if pid_key in required and (propeller_map is not None or registry[pid_key] is AirPID.compute):
+        if propeller_map is None:
+            raise ValueError(f"scenario {scenario_id!r}: air PID requires a reversible static map")
+        def inverse(thrust):
+            result = propeller_map.rpm_for_thrust(thrust, "air", strict=True)
+            return result.rpm, result.Q_Nm
+        command_map = AirCommandMap(
+            inverse, float(propeller_map.table.thrust_N[0, -1]), powertrain.ke_kt,
+            powertrain.winding_resistance_ohm, powertrain.no_load_current_A,
+            powertrain.current_limit_A, powertrain.esc_gain, battery.open_circuit_voltage_V,
+            battery.battery_resistance_ohm,
+        )
+        gains = scenario["control"]
+        attitude = snapshot["controller"]
+        position = scenario["position_control"]
+        controller = AirPID(
+            dry_body.mass_kg, dry_body.gravity_mps2, dry_body.inertia_B,
+            (gains["kp_per_s2"], gains["kd_per_s"], gains["ki_per_s3"]), gains["integral_limit_m_s"],
+            constant_array(attitude["attitude_kp"]), constant_array(attitude["attitude_kd"]),
+            (position["kp_per_s2"], position["kd_per_s"]) if scenario["horizontal_position_hold"] else None,
+            position["tilt_limit_rad"], registry[("allocation", "air_pid_bounded")](geometry, shaft_layout),
+            command_map,
+        )
+        pid = partial(registry[pid_key], controller)
+        reference = registry[("reference_mode", "hover_constant")](
+            scenario["reference"]["target_z_m"], scenario["yaw_reference_rad"],
+        )
+    if fixed_duty or pid is not None:
         lookup = registry[static_capability]
         if lookup is PropellerMap.lookup:
             lookup_air = partial(lookup, propeller_map, mode="air")
@@ -237,7 +288,7 @@ def prepare(
             def lookup_air(rpm):
                 # An injected lookup may retain its query. Transfer independent storage.
                 return lookup(propeller_map, rpm.copy(), "air")
-        fixed_step = FixedDutyBindings(
+        air_step = AirStepBindings(
             lookup_air,
             registry[("observation_mode", "ideal")],
             registry[("control_mode", "fixed_duty")],
@@ -254,7 +305,9 @@ def prepare(
         propeller_map,
         powertrain,
         shaft_layout,
-        fixed_step,
+        air_step,
+        pid,
+        reference,
         body_solver,
         partial(pulse_term, start_s=scenario["pulse_start_s"], duration_s=scenario["pulse_duration_s"],
                 moment_xy_B=(scenario["pulse_roll_Nm"], scenario["pulse_pitch_Nm"])),

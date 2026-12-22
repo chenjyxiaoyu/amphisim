@@ -40,7 +40,7 @@ SCENARIO = {
     "near_water_model": "off bai025 bai056",
     "control_mode": "pid attitude_priority wet_switch",
     "observation_mode": "ideal limited",
-    "timing": numbers("dt_s duration_s"),
+    "timing": numbers("dt_s duration_s control_period_s?"),
     "reference": {
         **numbers("initial_z_m target_z_m reference_start_s reference_duration_s inclination_deg? trajectory_heading_deg?"),
         "reference_mode": "smooth ramp inclined",
