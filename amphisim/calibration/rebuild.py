@@ -168,13 +168,15 @@ def rebuild(root, output, *, geometry_csv=None, iterations=None):
     holdout = holdout[~np.isin(holdout,grid)]
     direct,hr,hi = solve_nodes(spec,holdout)
     invalid = list(failures(spec,holdout,hr,hi))
-    err,exceeded = interpolated_errors(grid,columns,holdout,direct)
-    report["holdout"] = {"rpm":holdout.tolist(),"station_failures":invalid,"max_abs_TQ":err.max(axis=1).tolist(),
-                          "tolerance_exceeded_rpm":holdout[exceeded].tolist(),"inverse":[]}
-    valid_inverse = not failed and not invalid and not exceeded.any()
-    report["holdout"]["accuracy_status"] = "valid" if valid_inverse else "unavailable_unverified_nodes"
-    if not valid_inverse:
-        report["holdout"].update(max_abs_TQ=None, tolerance_exceeded_rpm=None)
+    validation = {"rpm":holdout.tolist(), "station_failures":invalid, "max_abs_TQ":None,
+                  "tolerance_exceeded_rpm":None, "inverse":[], "accuracy_status":"unavailable_unverified_nodes"}
+    report["holdout"] = validation
+    valid_inverse = not failed and not invalid
+    if valid_inverse:
+        err,exceeded = interpolated_errors(grid,columns,holdout,direct)
+        validation.update(max_abs_TQ=err.max(axis=1).tolist(), tolerance_exceeded_rpm=holdout[exceeded].tolist())
+        valid_inverse = not exceeded.any()
+        validation["accuracy_status"] = "passed" if valid_inverse else "interpolation_failed"
     for i,medium in enumerate(MEDIA if valid_inverse else ()):
         inverse = np.interp(direct[i],columns[i],grid)
         returned,rr,ri = solve_nodes(spec,inverse)
@@ -182,6 +184,7 @@ def rebuild(root, output, *, geometry_csv=None, iterations=None):
         invalid.extend(back_failures)
         if back_failures or np.any(abs(returned[i]-direct[i]) > 1e-4+.005*abs(direct[i])):
             valid_inverse = False
+            validation["accuracy_status"] = "inverse_validation_failed"
         report["holdout"]["inverse"].append({"medium":medium,"max_rpm_difference":float(max(abs(inverse-holdout))),
                                              "max_thrust_backsubstitution_N":float(max(abs(returned[i]-direct[i])))})
     if valid_inverse:
