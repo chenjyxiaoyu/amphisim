@@ -24,6 +24,7 @@ from amphisim.simulation.initialize import trim_air
 from amphisim.simulation.reference import HoverReference
 from amphisim.vehicle.assembly import angular_damping_term, pulse_term
 from amphisim.vehicle.definition import DryBody, Geometry, ShaftLayout
+from amphisim.vehicle.geometry import DisplacementGeometry
 
 type Capability = tuple[str, str | bool]
 type Implementation = Callable[..., object]
@@ -151,6 +152,7 @@ class PreparedModel:
     rotor_positions_m: np.ndarray
     inertia_com_kg_m2: np.ndarray
     geometry: Geometry
+    displacement: DisplacementGeometry
     dry_body: DryBody
     propeller_map: PropellerMap | None
     powertrain: SharedBus
@@ -213,6 +215,12 @@ def prepare(
             (segment["id"], segment["center_mount_m"]) for segment in segments
         ),
     )
+    if segments is None:
+        hull = vehicle["hull"]
+        displacement = DisplacementGeometry.reference(geometry, hull["displacement_m3"], hull["arm_volume_fraction"])
+    else:
+        displacement = DisplacementGeometry.explicit(geometry,
+            [item["semi_axes_m"] for item in segments], [item["orientation_wxyz"] for item in segments])
     dry_body = DryBody(
         vehicle["mass_properties"]["dry_mass_kg"],
         vehicle["mass_properties"]["inertia_com_kg_m2"],
@@ -301,6 +309,7 @@ def prepare(
         rotor_positions,
         dry_body.inertia_B,
         geometry,
+        displacement,
         dry_body,
         propeller_map,
         powertrain,

@@ -1,0 +1,43 @@
+from pathlib import Path
+import unittest
+
+import numpy as np
+
+from amphisim.configuration import ScenarioResolver
+from amphisim.hydrodynamics.buoyancy import distributed_terms, immerse
+from amphisim.simulation.build import prepare
+from amphisim.vehicle.assembly import assemble
+from amphisim.vehicle.geometry import DisplacementGeometry, kinematics
+from amphisim.core.types import BodyState
+
+
+class DisplacementTests(unittest.TestCase):
+    def test_volume_force_half_dry_and_upside_down(self):
+        root = Path(__file__).resolve().parents[1]
+        model = prepare(ScenarioResolver(root).resolve("hover"), root, fixed_duty=True)
+        geometry = model.displacement
+        self.assertAlmostEqual(geometry.volume_m3.sum(), .0011923847695390782)
+        for q, z, fraction in (([1,0,0,0], 1, 0), ([1,0,0,0], -1, 1), ([1,0,0,0], 0, .5),
+                               ([0,1,0,0], -1, 1)):
+            kin = kinematics(model.geometry, BodyState([0,0,z], [0]*3, q, [0]*3))
+            wet = immerse(geometry, kin.R_WB, kin.centers_W, np.zeros(5), np.zeros((5,2)))
+            np.testing.assert_allclose(wet.fraction, fraction, atol=1e-12)
+            np.testing.assert_array_equal(wet.valid, [fraction > 0]*5)
+            loads = assemble(distributed_terms(wet, geometry.section_ids, kin.R_WB, 998, 9.80665))
+            self.assertAlmostEqual(loads.force_W[2], fraction * 11.6699135, places=6)
+            np.testing.assert_allclose(loads.moment_B, 0, atol=1e-14)
+            dense = assemble(distributed_terms(wet, geometry.section_ids, kin.R_WB, 1996, 9.80665))
+            np.testing.assert_allclose(dense.force_W, 2 * loads.force_W)
+
+    def test_explicit_sphere_centroid_and_offset_moment(self):
+        from amphisim.vehicle.definition import Geometry
+        centers = [[.1, 0, 0]] + [[0,0,0]]*4
+        geom = Geometry(("M1","M2","M3","M4"), ("h","a","b","c","d"), np.zeros((4,3)), np.array(centers))
+        axes = [[.2,.2,.2]] + [[0,0,0]]*4
+        D = DisplacementGeometry.explicit(geom, axes, [[1,0,0,0]]*5)
+        wet = immerse(D, np.eye(3), centers, np.zeros(5), np.zeros((5,2)))
+        np.testing.assert_allclose(wet.centroid_B[0], [.1,0,-.075])
+        loads = assemble(distributed_terms(wet, D.section_ids, np.eye(3), 998, 9.80665))
+        expected = 998 * 9.80665 * (2*np.pi/3 * .2**3)
+        np.testing.assert_allclose(loads.force_W, [0,0,expected])
+        np.testing.assert_allclose(loads.moment_B, [0,-.1*expected,0])
