@@ -122,7 +122,7 @@ def rebuild(root, output, *, geometry_csv=None, iterations=None):
             return cached
         except (ValueError,OSError,KeyError,EOFError,BadZipFile) as error:
             rejected = str(error)
-            destination.rename(output/f"{TABLE_ID}.rejected-{time_ns()}")
+            # Keep the existing publication available while the candidate is evaluated.
     start = perf_counter()
     grid = np.arange(401,dtype=float)*100
     params = PropellerParams(**spec["geometry"])
@@ -168,12 +168,20 @@ def rebuild(root, output, *, geometry_csv=None, iterations=None):
     err,exceeded = interpolated_errors(grid,columns,holdout,direct)
     report["holdout"] = {"rpm":holdout.tolist(),"station_failures":invalid,"max_abs_TQ":err.max(axis=1).tolist(),
                           "tolerance_exceeded_rpm":holdout[exceeded].tolist(),"inverse":[]}
-    for i,medium in enumerate(MEDIA):
+    valid_inverse = not failed and not invalid and not exceeded.any()
+    report["holdout"]["accuracy_status"] = "valid" if valid_inverse else "unavailable_unverified_nodes"
+    if not valid_inverse:
+        report["holdout"].update(max_abs_TQ=None, tolerance_exceeded_rpm=None)
+    for i,medium in enumerate(MEDIA if valid_inverse else ()):
         inverse = np.interp(direct[i],columns[i],grid)
-        returned,_,_ = solve_nodes(spec,inverse)
+        returned,rr,ri = solve_nodes(spec,inverse)
+        back_failures = list(failures(spec,inverse,rr,ri))
+        invalid.extend(back_failures)
+        if back_failures or np.any(abs(returned[i]-direct[i]) > 1e-4+.005*abs(direct[i])):
+            valid_inverse = False
         report["holdout"]["inverse"].append({"medium":medium,"max_rpm_difference":float(max(abs(inverse-holdout))),
                                              "max_thrust_backsubstitution_N":float(max(abs(returned[i]-direct[i])))})
-    if not failed and not invalid and not exceeded.any():
+    if valid_inverse:
         table = StaticTable(grid,columns[:2],columns[2:])
         with TemporaryDirectory(dir=output) as tmp:
             staged = Path(tmp)/TABLE_ID
@@ -184,10 +192,20 @@ def rebuild(root, output, *, geometry_csv=None, iterations=None):
                           residual_sha256=sha256((staged/"station_residuals.npz").read_bytes()).hexdigest())
             (staged/"publication.json").write_text(json.dumps(report,allow_nan=False))
             verify_cache(staged,spec)
-            staged.rename(destination)
+            if destination.exists():
+                previous = output/f"{TABLE_ID}.previous-{time_ns()}"
+                destination.rename(previous)
+                try:
+                    staged.rename(destination)
+                except OSError:
+                    previous.rename(destination)
+                    raise
+            else:
+                staged.rename(destination)
     report["wall_s"] = perf_counter()-start
-    report["system_comparison"] = "blocked_by_station_or_grid_validation" if report["status"]=="failed" else "available"
-    (output/"build_report.json").write_text(json.dumps(report,allow_nan=False,indent=2))
+    report["system_comparison"] = "blocked_by_station_or_grid_validation" if report["status"]=="failed" else "requires_rebuilt_comparison"
+    from amphisim.results.six_dof import json_ready
+    (output/"build_report.json").write_text(json.dumps(json_ready(report),allow_nan=False,indent=2))
     return report
 
 
