@@ -143,6 +143,11 @@ class ScenarioResolver:
         validate_scenario(scenario, environment, fail)
         validate_references(resources["vehicle"], resources["propulsion"], fail)
         surface = environment["water_surface"]
+        if "wave_seed" in scenario:
+            seed = scenario["wave_seed"]
+            if not 0 <= seed <= 2**32 - 1 or surface["mode"] not in {"random", "spectrum"} or "components" in surface:
+                fail("scenario.wave_seed", "requires a uint32 seed and generated random or spectrum waves")
+            merge(surface, {"seed": seed}, sources, sources["scenario.wave_seed"], "environment.water_surface")
         if surface["mode"] in {"finite", "travel", "uniform"} and "phase_rad" not in surface:
             merge(surface, {"phase_rad": 0.0}, sources, "default", "environment.water_surface")
 

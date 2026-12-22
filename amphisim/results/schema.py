@@ -110,6 +110,8 @@ CONTROL_FIELDS = MappingProxyType({
     "allocation_yaw_degenerate": Field("1", "yaw slope is degenerate", dtype="bool"),
     "allocation_candidate_bus_V": Field("V", "steady feasibility bus estimate on update"),
     "allocation_candidate_current_A": Field("A", "steady feasibility currents on update", (4,)),
+    "horizontal_force_demand_world_N": Field("N", "bounded priority force demand on control update", (2,)),
+    "xy_engagement": Field("1", "committed horizontal recovery engagement"),
     "recovering": Field("1", "current recovery decision", dtype="bool"),
     "desired_thrust_axis_world": Field("1", "requested thrust axis on update", (3,)),
     "priority_integrals_m_s": Field("m·s", "committed x, y, z priority integrals", (3,)),
@@ -122,4 +124,59 @@ def fields_for(row, *, archive_kind=None):
                         "still_water_v1" if "regime" in row else "dry_hover_core_v1")
     fields = {"wave_crossing_v1": WAVE_FIELDS, "still_water_v1": WET_FIELDS,
               "dry_hover_core_v1": FIELDS}[archive_kind]
-    return {**fields, **CONTROL_FIELDS} if "observation_time_s" in row else fields
+    if "effective_duty" in row:
+        fields = {**fields, **{key: value for key, value in AUXILIARY_FIELDS.items() if key in row}}
+    if "cavitation_sigma_valid" in row:
+        fields = {**fields, **WET_AUXILIARY_FIELDS}
+    if "wake_nd_height_m" in row:
+        fields = {**fields, **{key: value for key, value in WAVE_AUXILIARY_FIELDS.items() if key in row}}
+    return {**fields, **{key: value for key, value in CONTROL_FIELDS.items()
+                         if key in row or key not in {"horizontal_force_demand_world_N", "xy_engagement"}}} if "observation_time_s" in row else fields
+
+
+AUXILIARY_FIELDS = MappingProxyType({
+    "rotor_position_world_m": Field("m", "current hub positions in W", (4, 3)),
+    "effective_shaft_inertia_kg_m2": Field("kg·m²", "dry shaft plus adopted film inertia", (4,)),
+    "reference_valid": Field("1", "controller or prescribed reference available", dtype="bool"),
+    "reference_position_world_m": WET_FIELDS["reference_position_world_m"],
+    "reference_velocity_world_mps": CONTROL_FIELDS["reference_velocity_world_mps"],
+    "effective_duty": Field("1", "shared bus effective ESC duty", (4,)),
+    "current_limited": Field("1", "shared bus winding current clamp", (4,), "bool"),
+})
+WET_AUXILIARY_FIELDS = MappingProxyType({
+    "cavitation_sigma": Field("1", "rotor cavitation diagnostic", (4,)),
+    "cavitation_sigma_valid": Field("1", "cavitation diagnostic validity", (4,), "bool"),
+    "cavitation_factor": Field("1", "rotor cavitation diagnostic multiplier", (4,)),
+    "entry_depth_outside_history": Field("1", "entry calibration outside depth range", (4,), "bool"),
+})
+WAVE_AUXILIARY_FIELDS = MappingProxyType({
+    "wake_pit_depth_m": Field("m", "nonnegative adopted downwash depth at hubs", (4,)),
+    "vortex_width_m": Field("m", "active vortex source width", (4,)),
+    "air_wake_force_N": Field("N", "source force equivalent of next-state pressure head", (4,)),
+    "near_water_thrust_gain": Field("1", "effective near-water thrust multiplier", (4,)),
+    "near_water_torque_gain": Field("1", "effective near-water torque multiplier", (4,)),
+    "wake_width_m": Field("m", "current downwash source width", (4,)),
+    "analytic_wake_depth_m": Field("m", "committed analytic downwash depth", (4,)),
+    "wake_nd_height_m": Field("m", "detection minus ambient elevation at the hubs", (4,)),
+    "vortex_target_depth_m": Field("m", "vortex equilibrium depth candidate", (4,)),
+    "vortex_reference_depth_m": Field("m", "vortex reference depth used by exit correlation", (4,)),
+    "local_water_elevation_center_m": Field("m", "local free surface at body center"),
+    "water_elevation_center_m": Field("m", "background free surface at body center"),
+    "water_elevation_rate_along_path_mps": Field("m/s", "background elevation derivative along body path"),
+    "water_surface_slope_center_xy": Field("1", "background surface slope at body center", (2,)),
+    "water_relative_velocity_center_xy_mps": Field("m/s", "body velocity relative to local background particles", (2,)),
+    "water_velocity_center_world_mps": Field("m/s", "background particle velocity at body center", (3,)),
+    "water_acceleration_center_world_mps2": Field("m/s²", "background particle acceleration at body center", (3,)),
+    "water_surface_slope_rotor_xy": Field("1", "background slope at rotor hubs", (4, 2)),
+    "water_surface_slope_float_xy": Field("1", "background slope at hull section centers", ("section", 2)),
+    "water_elevation_float_m": Field("m", "background free surface at hull section centers", ("section",)),
+    "wet_fraction_sections": Field("1", "ellipsoid immersed volume fraction", ("section",)),
+    "wet_volume_sections_m3": Field("m³", "ellipsoid immersed volume", ("section",)),
+    "wet_centroid_sections_body_m": Field("m", "ellipsoid immersed centroid in B", ("section", 3)),
+    "clearance_sections_m": Field("m", "hull section center clearance to local free surface", ("section",)),
+    "hydro_added_inertia_6x6": Field("mixed SI", "sectional added inertia, zero when inactive", (6, 6)),
+    "blade_film_wetness": Field("1", "current blade film wetness", (4,)),
+    "hull_film_mass_sections_kg": Field("kg", "adopted retained water by section", ("section",)),
+    "hull_film_weight_sections_N": Field("N", "adopted retained water weight, world Z", ("section",)),
+    "hull_film_pickup_sections_N": Field("N", "adopted retained water pickup force, world Z", ("section",)),
+})

@@ -10,7 +10,8 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from amphisim.results.reader import read_history
+from amphisim.results.inventory import inventory_columns
+from amphisim.results.reader import TRAJECTORY_FIELDS, read_history
 
 MARKER = ".incomplete"
 
@@ -27,8 +28,8 @@ def reserve_output_dir(explicit: str | None, default: Path) -> Path:
             raise ValueError("output directory must not be empty")
         requested = Path(explicit).expanduser()
         directory = requested.resolve()
-        if directory == cwd or requested.is_symlink():
-            raise ValueError("output directory must not be the working directory or a symbolic link")
+        if directory == cwd or directory in cwd.parents or any(part.is_symlink() for part in (requested, *requested.parents)):
+            raise ValueError("output directory must be outside the working directory ancestors and must not use symbolic links")
         directory.mkdir(parents=True, exist_ok=True)
         if next(directory.iterdir(), None) is not None:
             raise ValueError("output directory must be empty")
@@ -79,10 +80,14 @@ def _json(path: Path, data) -> None:
 
 
 def write_incomplete(directory: Path, config: dict, assessment: dict, *,
-                     diagnostics: Mapping[str, dict] | None = None) -> None:
+                     diagnostics: Mapping[str, dict] | None = None,
+                     history: Mapping[str, np.ndarray] | None = None) -> None:
     """Record a failed or cancelled attempt and leave its completion marker in place."""
     with TemporaryDirectory(dir=directory) as tmp:
         staging = Path(tmp)
+        if history is not None and len(history["t"]):
+            np.savez(staging / "partial_history.npz", **history, step_t=history["t"][:-1])
+            os.link(staging / "partial_history.npz", directory / "partial_history.npz")
         files = {"config.json": config, "assessment.json": assessment, **(diagnostics or {})}
         for name, data in files.items():
             _json(staging / name, data)
@@ -105,12 +110,27 @@ def write_archive(
         raise ValueError("archive publication requires a completed run and reserved directory")
     with TemporaryDirectory(dir=directory) as tmp:
         staging = Path(tmp)
+        level = config.get("recording_level", "full")
+        config = {**config, "manifest": config["manifest"].copy()}
+        if level == "summary":
+            config["manifest"].pop("history", None)
+        elif level == "trajectory":
+            descriptors = config["manifest"]["history"]
+            config["manifest"]["history"] = {**descriptors, "fields": {
+                key: value for key, value in descriptors["fields"].items()
+                if key in TRAJECTORY_FIELDS or key == "step_t"
+            }}
+        inventory = {}
+        if level == "full":
+            inventory, config["manifest"]["inventory"] = inventory_columns(history, config)
         _json(staging / "config.json", config)
         _json(staging / "assessment.json", assessment)
         for name, data in (diagnostics or {}).items():
             _json(staging / name, data)
-        np.savez(staging / "history.npz", **history, step_t=history["t"][:-1])
-        read_history(staging / "history.npz", json.loads((staging / "config.json").read_text(encoding="utf-8")))
+        if level != "summary":
+            stored = history if level == "full" else {key: history[key] for key in TRAJECTORY_FIELDS if key in history}
+            np.savez(staging / "history.npz", **{**stored, "step_t": history["t"][:-1], **inventory})
+            read_history(staging / "history.npz", json.loads((staging / "config.json").read_text(encoding="utf-8")))
         if wake_archive is not None:
             os.link(wake_archive, staging / "wake_grid.npz")
         with (staging / "metrics.csv").open("x", encoding="utf-8", newline="") as stream:
@@ -122,7 +142,7 @@ def write_archive(
                 channel = ("rotors" if name == "peak_current_A" else
                            "bus" if name == "peak_bus_residual_V" else "body")
                 output.writerow((name, "1" if name.endswith("_fraction") else name.rsplit("_", 1)[-1], value, channel))
-        if render is not None:
+        if render is not None and level == "full":
             render(staging, history, config)
         if cancelled():
             raise ArchiveCancelled("cancelled before publication")

@@ -57,6 +57,7 @@ SCENARIO = {
         "critical_cavitation": NUMBER,
     },
     "recording": {"level": "full trajectory summary", "plots": bool},
+    "wave_seed?": int,
     "model_versions": {key + "?": value for key, value in MODELS.items()},
 }
 SURFACE = {

@@ -65,6 +65,7 @@ class WaterStep:
     pickup: np.ndarray
     frame_correction: np.ndarray
     near: near_water.NearWaterLoads
+    archive_channels: dict
 
 
 def sample(model, state, points, rpm, time_s, advance):
@@ -180,5 +181,34 @@ def sample(model, state, points, rpm, time_s, advance):
     candidate = MediumState(frame, rotor.next_weight, relax(previous.wake_depth, head, dt, tau_wake), head,
                             relax(previous.vortex_depth, target, dt, tau_vortex), target, wet.fraction, carried,
                             film.next_wetness, section_clearance) if advance else previous
+    center_flow = background.at(end_disk)
+    retained_terms = next((term for term in terms if term.ids[0].startswith("hull_film.retained.")), None)
+    weight = -carried * gravity
+    film_force = np.zeros_like(weight) if retained_terms is None else retained_terms.force_W[:, 2]
+    channels = dict(
+        wake_pit_depth_m=np.maximum(detect[:4] - h0, 0.),
+        vortex_width_m=np.full(4, .5 * radius if vortex is not None else 0.),
+        air_wake_force_N=head * (np.pi * width**2 * density * gravity),
+        near_water_thrust_gain=1 + np.divide(near.thrust_increment_N, air.T_N, out=np.zeros(4), where=air.T_N != 0),
+        near_water_torque_gain=1 + np.divide(near.torque_increment_Nm, air.Q_Nm, out=np.zeros(4), where=air.Q_Nm != 0),
+        wake_width_m=width, wake_nd_height_m=h0 - detect[:4], vortex_target_depth_m=target,
+        analytic_wake_depth_m=previous.wake_depth,
+        vortex_reference_depth_m=np.broadcast_to(d_ref, (4,)), local_water_elevation_center_m=layers.local.eta_m[end_disk],
+        water_elevation_center_m=center_flow.eta_m,
+        water_elevation_rate_along_path_mps=center_flow.eta_rate_mps + center_flow.slope @ body.velocity_W[:2],
+        water_surface_slope_center_xy=center_flow.slope,
+        water_relative_velocity_center_xy_mps=(body.velocity_W - center_flow.velocity_W)[:2],
+        water_velocity_center_world_mps=center_flow.velocity_W,
+        water_acceleration_center_world_mps2=center_flow.acceleration_W,
+        water_surface_slope_rotor_xy=background.slope[:4],
+        water_surface_slope_float_xy=background.slope[section], water_elevation_float_m=background.eta_m[section],
+        wet_fraction_sections=wet.fraction, wet_volume_sections_m3=wet.volume_m3,
+        wet_centroid_sections_body_m=wet.centroid_B, clearance_sections_m=section_clearance,
+        hydro_added_inertia_6x6=np.zeros((6, 6)) if added is None else added,
+        blade_film_wetness=(np.zeros(4) if water.blade.thickness_m == 0 else
+                            disk.wet_fraction if previous.film_wetness is None else previous.film_wetness),
+        hull_film_mass_sections_kg=carried, hull_film_weight_sections_N=weight,
+        hull_film_pickup_sections_N=film_force - weight,
+    )
     return WaterStep(rotor, disk, directions, buoyancy, hull, terms, added, float(carried.sum()), candidate,
-                     h0, detect[:4], h, clearance_rate[:4], head, film, pickup, correction, near)
+                     h0, detect[:4], h, clearance_rate[:4], head, film, pickup, correction, near, channels)

@@ -23,6 +23,7 @@ class Demand:
     desired_axis_W: np.ndarray
     state: PriorityState
     up: float
+    horizontal_force_W: np.ndarray
     vertical_force: float
     height_error: float
     dt: float
@@ -109,4 +110,4 @@ class AttitudePriority:
             moment[2] = 0.
             thrust = min(max(fz, 0.), max(weight, 0.)) * max(up, 0.)
         return Demand(thrust, moment, desired, PriorityState(state.height_integral, tuple(integral),
-                      bool(recovering), float(engagement)), up, fz, error[2], dt, self.integral_limit)
+                      bool(recovering), float(engagement)), up, xy, fz, error[2], dt, self.integral_limit)

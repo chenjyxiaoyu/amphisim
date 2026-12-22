@@ -40,3 +40,27 @@ def render_hover(directory: Path, history, config: dict) -> None:
     axes[0].legend(config["rotor_ids"])
     axes[-1].set_xlabel("Time (s)")
     figure.savefig(directory / "control_history.png", dpi=120)
+
+
+def render_archive(directory, output):
+    """Plot archived position and optional full rotor diagnostics."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from amphisim.results.reader import open_archive
+
+    archive = open_archive(directory)
+    archive.require("trajectory")
+    output = Path(output)
+    output.mkdir()
+    if "diagnostics" in archive.capabilities:
+        render_hover(output, archive.history, archive.config)
+    h = archive.history
+    figure = Figure(figsize=(8, 6), layout="constrained")
+    FigureCanvasAgg(figure)
+    axis = figure.add_subplot(projection="3d")
+    axis.plot(*h["position_world_m"].T, label="Actual")
+    if "reference_position_world_m" in h:
+        axis.plot(*h["reference_position_world_m"].T, label="Reference")
+    axis.set(xlabel="X (m)", ylabel="Y (m)", zlabel="Z (m)")
+    axis.legend()
+    figure.savefig(output / "trajectory.png", dpi=120)

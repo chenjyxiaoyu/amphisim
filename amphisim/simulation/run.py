@@ -69,6 +69,13 @@ def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
         "quaternion_wxyz": body.quaternion_wxyz,
         "omega_body_radps": body.angular_velocity_B,
         "height": view.kinematics.hub_W[:, 2],
+        "rotor_position_world_m": view.kinematics.hub_W,
+        "effective_duty": bus.effective_duty,
+        "effective_shaft_inertia_kg_m2": view.shaft_inertia_kg_m2,
+        "reference_position_world_m": np.zeros(3) if view.reference is None else view.reference.position_W,
+        "reference_velocity_world_mps": np.zeros(3) if view.reference is None else view.reference.velocity_W,
+        "reference_valid": view.reference is not None,
+        "current_limited": bus.current_limited,
         "rpm": view.current.shaft_speed_radps * (60 / tau),
         "rpm_clipped": view.propeller.rpm_clipped,
         "T": view.propeller.T_N,
@@ -109,11 +116,19 @@ def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
             allocation_candidate_bus_V=command.candidate_bus_V if allocated else 0.,
             allocation_candidate_current_A=command.candidate_current_A if allocated else np.zeros(4),
             recovering=view.recovery_active,
+            horizontal_force_demand_world_N=np.zeros(2) if view.horizontal_force_demand_W is None else view.horizontal_force_demand_W,
+            xy_engagement=view.current.priority.engagement,
             desired_thrust_axis_world=np.zeros(3) if view.desired_axis_W is None else view.desired_axis_W,
             priority_integrals_m_s=[*view.current.priority.xy_integral, view.current.priority.height_integral],
         )
     wet = view.wet_diagnostics
     if wet is not None:
+        cavitation = view.propeller.cavitation
+        row.update(height=wet.hub_clearance_m,
+                   cavitation_sigma=np.zeros(4) if cavitation is None else np.where(cavitation.valid, cavitation.sigma, 0.),
+                   cavitation_sigma_valid=np.zeros(4, dtype=bool) if cavitation is None else cavitation.valid,
+                   cavitation_factor=np.ones(4) if cavitation is None else cavitation.factor,
+                   entry_depth_outside_history=view.propeller.entry_outside)
         command = view.control_command
         limited = np.zeros(4, dtype=bool) if command is None else command.limited
         row.update({
@@ -132,8 +147,9 @@ def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
         water = wet.water
         if water is not None:
             frame = view.current.medium.frame
+            row.update(water.archive_channels)
             row.update(
-                height_background_m=water.background, height_local_m=water.local,
+                height=water.local, height_background_m=water.background, height_local_m=water.local,
                 height_detection_m=water.detection, clearance_rate_mps=water.path_rate,
                 wake_frame_step=-1 if frame is None else frame.step,
                 wake_frame_center_m=np.zeros(2) if frame is None else frame.center_m,

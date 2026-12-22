@@ -128,7 +128,7 @@ def _requested(snapshot: dict, *, fixed_duty: bool = False) -> tuple[Capability,
         ("powertrain", "shared_bus"), ("static_map", models["static_map"]),
         ("trim", trim), ("reference_mode", scenario["reference"]["reference_mode"]),
         ("control_mode", scenario["control_mode"]), ("observation_mode", scenario["observation_mode"]),
-        ("allocation", models["allocation"]), ("recording.level", scenario["recording"]["level"]),
+        ("allocation", models["allocation"]),
     ]
 
     if scenario["horizontal_position_hold"]:
@@ -172,8 +172,6 @@ def _requested(snapshot: dict, *, fixed_duty: bool = False) -> tuple[Capability,
         result = [(key, value) for key, value in result if key not in overridden]
         result.extend((("reference_mode", "hover_constant"), ("control_mode", "air_pid"),
                        ("allocation", "air_pid_bounded")))
-    if ("recording.level", "full") in result:
-        result.remove(("recording.level", "full"))
     if fixed_duty:
         if not dry and scenario["crossing"] == "hover":
             raise ValueError("fixed-duty stepping requires a dry-air or crossing model")

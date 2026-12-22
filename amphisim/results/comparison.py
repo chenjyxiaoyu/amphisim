@@ -16,8 +16,9 @@ def first_difference(reference, candidate, *, atol=0.0, rtol=0.0):
         a, b = reference[name], candidate[name]
         if a.shape[1:] != b.shape[1:]:
             raise ValueError(f"incompatible field shape: {name}")
-        equal = np.isclose(a[:n], b[:n], atol=atol, rtol=rtol)
-        mismatch = np.flatnonzero(~equal.reshape(n, int(np.prod(a.shape[1:]))).all(axis=1))
+        count = min(n, len(a), len(b))
+        equal = np.isclose(a[:count], b[:count], atol=atol, rtol=rtol)
+        mismatch = np.flatnonzero(~equal.reshape(count, int(np.prod(a.shape[1:]))).all(axis=1))
         if mismatch.size and mismatch[0] < first:
             first, field = int(mismatch[0]), name
     if field is None and len(reference["t"]) == len(candidate["t"]):

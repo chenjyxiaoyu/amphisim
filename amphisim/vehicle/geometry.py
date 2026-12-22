@@ -88,3 +88,14 @@ class DisplacementGeometry:
             rotation = rotation_WB(orientations[i])
             shapes[i] = (rotation * axes[i]**2) @ rotation.T
         return cls(geometry.section_ids, geometry.section_arm_B, constant_array(volumes), constant_array(shapes))
+
+
+def replay_pose(position, q0, q1, ratio, arms):
+    """Interpolate the archived pose and transform mount arms in their recorded order."""
+    from amphisim.core.frames import unit_quaternion
+
+    if q0 @ q1 < 0:
+        q1 = -q1
+    q = unit_quaternion((1 - ratio) * q0 + ratio * q1)
+    rotation = rotation_WB(q)
+    return q, rotation, position + arms @ rotation.T

@@ -47,6 +47,8 @@ class StepView:
     desired_axis_W: np.ndarray | None = None
     recovery_active: bool = False
     extended_control: bool = False
+    horizontal_force_demand_W: np.ndarray | None = None
+    shaft_inertia_kg_m2: np.ndarray | None = None
 
 
 class StepError(RuntimeError):
@@ -147,7 +149,7 @@ def step(
 
     integral, priority_state = state.height_integral_m_s, state.priority
     control_command = None
-    weights = desired_axis = None
+    weights = desired_axis = horizontal_force = None
     recovery_active = priority_state.recovering
     command = state.duty
     on_tick = index % model.clock.control_stride == 0 and observation is not None
@@ -173,6 +175,7 @@ def step(
             control_command = model.priority_command.compute(demand, observation.shaft_speed_radps, weights)
             priority_state = demand.feedback(float(control_command.thrust_N.sum()))
             desired_axis = demand.desired_axis_W
+            horizontal_force = demand.horizontal_force_W
             recovery_active = priority_state.recovering
         else:
             options = {}
@@ -211,7 +214,9 @@ def step(
 
     view = StepView(time_s, state, reference, points, propeller, observation, duty, electrical, loads, body,
                     control_command is not None, control_command, diagnostics, observed_time, weights, desired_axis,
-                    recovery_active, model.priority is not None or model.sensor is not None)
+                    recovery_active, model.priority is not None or model.sensor is not None, horizontal_force,
+                    model.powertrain.shaft_inertia_kg_m2 if film_inertia is None
+                    else model.powertrain.shaft_inertia_kg_m2 + film_inertia)
     if next_body is None:
         return view, state
     candidate = RunState(next_body, electrical.shaft.omega_next_radps, duty,
