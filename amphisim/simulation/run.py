@@ -1,7 +1,7 @@
 """Own the fixed-step loop, its recording transaction and execution diagnostics."""
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from math import tau
 import resource
 import sys
@@ -11,6 +11,7 @@ from typing import Literal
 
 import numpy as np
 
+from amphisim.results.assessment import assess
 from amphisim.results.recording import History, Recorder
 from amphisim.simulation.build import PreparedModel
 from amphisim.simulation.initialize import TrimReport, initialize
@@ -36,6 +37,7 @@ class RunReport:
     phase_ns: Mapping[str, int]
     peak_rss_bytes: int
     failure: RunFailure | None
+    acceptance: dict | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +103,7 @@ def simulate(
         raise ValueError("simulation requires prepared dry-air bindings")
     started = perf_counter_ns()
     phase_ns = dict.fromkeys(("initialize", "record_setup", "cancel_check", "step", "record",
-                              "commit", "progress", "history", "total"), 0)
+                              "commit", "progress", "history", "assessment", "total"), 0)
 
     def timed(phase: str, action, *args, **kwargs):
         start = perf_counter_ns()
@@ -171,8 +173,23 @@ def simulate(
             status = "failed"
             if failure is None:
                 failure = _failure(error, "history", index, model.clock.time_s(index))
+    acceptance = None
+    if history is not None or status != "complete":
+        snapshot = {
+            "status": status, "last_valid_step": last_valid,
+            "runtime": {"dt_s": model.clock.dt_s, "intervals": intervals},
+            "resolved_config": manifest,
+            "trim": None if trim is None else asdict(trim),
+            "failure": None if failure is None else asdict(failure),
+        }
+        try:
+            acceptance = timed("assessment", assess, {} if history is None else history.arrays, snapshot)
+        except (ValueError, np.linalg.LinAlgError) as error:
+            status = "failed"
+            if failure is None:
+                failure = _failure(error, "assessment", index, model.clock.time_s(index))
     peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     peak_rss_bytes = int(peak_rss if sys.platform == "darwin" else peak_rss * 1024)
     phase_ns["total"] = perf_counter_ns() - started
-    report = RunReport(MappingProxyType(phase_ns), peak_rss_bytes, failure)
+    report = RunReport(MappingProxyType(phase_ns), peak_rss_bytes, failure, acceptance)
     return RunResult(status, last_valid, state, manifest, trim, history, report)

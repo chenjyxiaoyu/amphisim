@@ -110,7 +110,9 @@ def execute(options, *, resource_root: Path, cancelled) -> tuple[int, dict]:
         meta["status"] = "cancelled"
     try:
         history = {} if result.history is None else result.history.arrays
-        report = assess(history, meta)
+        report = result.report.acceptance
+        if report is None or meta["status"] != result.status:
+            report = assess(history, meta)
         if meta["status"] == "complete":
             plots = meta["resolved_config"]["scenario"]["recording"]["plots"]
             write_archive(directory, meta, history, report, cancelled=cancelled,
