@@ -153,3 +153,52 @@ class StaticReplayTests(unittest.TestCase):
         self.assertTrue(assess(samples, metadata)["passed"])
         config["scenario"]["reference"]["reference_duration_s"] = 1.101
         self.assertEqual(assess(samples, metadata)["stability"], "insufficient_window")
+
+    def test_archived_cancellation_resume_and_first_difference_export(self):
+        from argparse import Namespace
+        import json
+        from shutil import copytree
+        from tempfile import TemporaryDirectory
+
+        from amphisim.results.reader import open_archive
+        from amphisim.six_dof import execute
+        from amphisim.validation.comparison import compare_archives
+
+        with TemporaryDirectory() as directory:
+            output = Path(directory)
+            overrides = output / "overrides.json"
+            overrides.write_text(json.dumps({
+                "reference": {"reference_start_s": 0.0, "reference_duration_s": 0.04},
+                "timing": {"dt_s": 0.002, "duration_s": 0.04, "control_period_s": 0.008},
+                "recording": {"plots": False},
+            }))
+            options = Namespace(scenario="still_exit", dt=None, duration=None, initial_yaw_deg=None,
+                                config_overrides=overrides, output_dir=output / "partial", resume=None)
+            calls = iter([False] * 7)
+
+            def simulate_cli(cancelled):
+                options.output_dir = str(options.output_dir)
+                return execute(options, resource_root=ROOT, cancelled=cancelled)[1]
+
+            self.assertEqual(simulate_cli(lambda: next(calls, True))["status"], "cancelled")
+            options.output_dir = output / "suffix"
+            options.resume = output / "partial" / "checkpoint.json"
+            self.assertEqual(simulate_cli(lambda: False)["status"], "complete")
+            options.output_dir = output / "full"
+            options.resume = None
+            self.assertEqual(simulate_cli(lambda: False)["status"], "complete")
+            full = open_archive(output / "full")
+            suffix = open_archive(output / "suffix")
+            np.testing.assert_array_equal(suffix.history["t"], full.history["t"][7:])
+            for name in full.history:
+                np.testing.assert_array_equal(suffix.history[name], full.history[name][7:], err_msg=name)
+            injected = output / "injected"
+            copytree(output / "full", injected)
+            arrays = {name: values.copy() for name, values in full.history.items()}
+            arrays["rpm"][8, 1] += 0.01
+            np.savez(injected / "history.npz", **arrays)
+            path = output / "difference.json"
+            compare_archives(output / "full", injected, path)
+            report = json.loads(path.read_text())
+            self.assertEqual((report["step"], report["channel"]), (8, "rpm"))
+            self.assertEqual(report["streams"]["candidate"]["sample_indices"], list(range(3, 14)))
