@@ -10,6 +10,8 @@ import numpy as np
 
 from amphisim.configuration import ResolvedConfig
 from amphisim.core.clock import FixedClock
+from amphisim.core.types import constant_array
+from amphisim.vehicle.definition import Geometry
 
 type Capability = tuple[str, str | bool]
 type Implementation = Callable[..., object]
@@ -85,12 +87,6 @@ def _freeze(value):
     return value
 
 
-def _constant_array(values) -> np.ndarray:
-    array = np.asarray(values, dtype=np.float64)
-    # Bytes own the backing store so even setflags(write=True) cannot
-    # expose mutable shared memory.
-    return np.frombuffer(array.tobytes(), dtype=array.dtype).reshape(array.shape)
-
 
 @dataclass(frozen=True, slots=True, eq=False)
 class PreparedModel:
@@ -101,6 +97,7 @@ class PreparedModel:
     clock: FixedClock
     rotor_positions_m: np.ndarray
     inertia_com_kg_m2: np.ndarray
+    geometry: Geometry
 
     def manifest(self) -> dict:
         result = self._config.snapshot()
@@ -135,9 +132,19 @@ def prepare(
         timing["dt_s"], timing["duration_s"], snapshot["effective_models"]["wake_period_s"],
     )
     vehicle = snapshot["vehicle"]
+    rotor_positions = constant_array([rotor["position_mount_m"] for rotor in vehicle["rotors"]])
+    segments = vehicle["hull"].get("segments")
+    geometry = Geometry.from_mounts(
+        tuple(rotor["id"] for rotor in vehicle["rotors"]), rotor_positions,
+        vehicle["mass_properties"]["center_of_mass_mount_m"],
+        sections=None if segments is None else tuple(
+            (segment["id"], segment["center_mount_m"]) for segment in segments
+        ),
+    )
     return PreparedModel(
         config, experiment_name, _freeze(snapshot),
         MappingProxyType({key: registry[key] for key in required}), clock,
-        _constant_array([rotor["position_mount_m"] for rotor in vehicle["rotors"]]),
-        _constant_array(vehicle["mass_properties"]["inertia_com_kg_m2"]),
+        rotor_positions,
+        constant_array(vehicle["mass_properties"]["inertia_com_kg_m2"]),
+        geometry,
     )

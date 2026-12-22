@@ -82,3 +82,14 @@ class ConfigurationTests(unittest.TestCase):
             (root / "configs").symlink_to(ROOT / "configs", target_is_directory=True)
             with self.assertRaisesRegex(ValueError, r"hover.*scenario.id.*escapes configs"):
                 ScenarioResolver(root).resolve()
+
+    def test_rejects_reordered_reference_rotors(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            copytree(ROOT / "configs", root / "configs")
+            path = root / "configs/vehicles/quad_x_1400.json"
+            vehicle = json.loads(path.read_text())
+            vehicle["rotors"].reverse()
+            path.write_text(json.dumps(vehicle))
+            with self.assertRaisesRegex(ValueError, "requires rotor order M1, M2, M3, M4"):
+                ScenarioResolver(root).resolve()

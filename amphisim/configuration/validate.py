@@ -89,6 +89,10 @@ def validate_references(vehicle, propulsion, fail):
     bus = vehicle["buses"][0]
     if bus["battery"] != propulsion["battery"]["id"]:
         fail("vehicle.buses[0].battery", "battery does not match propulsion")
+    if vehicle["id"] == "quad_x_1400" and [rotor["id"] for rotor in vehicle["rotors"]] != [
+        "M1", "M2", "M3", "M4",
+    ]:
+        fail("vehicle.rotors", "quad_x_1400 requires rotor order M1, M2, M3, M4")
     seen = set()
     for index, rotor in enumerate(vehicle["rotors"]):
         if rotor["id"] in seen:
