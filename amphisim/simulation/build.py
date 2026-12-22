@@ -26,6 +26,7 @@ from amphisim.core.clock import FixedClock
 from amphisim.core.types import BodyState, LoadTerms, Reference, constant_array
 from amphisim.motor import BatteryParams, BusSolution, MotorParams, SharedBus, solve_shared_bus
 from amphisim.propeller import PropellerLoad, PropellerMap
+from amphisim.simulation.plant import apply_trial, parameters
 from amphisim.simulation.initialize import trim_air
 from amphisim.simulation.reference import HoverReference, LinearReference, SmoothReference
 from amphisim.simulation.static_heave import trim_still
@@ -238,6 +239,7 @@ class PreparedModel:
     sensor: LimitedSensor | None = None
     uses_exit_weights: bool = False
     source_snapshot_json: str = "{}"
+    controller_map: PropellerMap | None = None
 
     def manifest(self) -> dict:
         result = self._config.snapshot()
@@ -284,6 +286,7 @@ def prepare(
     implementations: Mapping[Capability, Implementation] | None = None,
     experiment_name: str | None = None,
     fixed_duty: bool = False,
+    plant_trial: dict | None = None,
 ) -> PreparedModel:
     """Bind stateless implementations to constants. Each run owns its mutable state."""
     if resources == "" or Path(resources).resolve() != config.resource_root:
@@ -388,7 +391,7 @@ def prepare(
             raise ValueError(f"scenario {scenario_id!r}: control requires a reversible static map")
         table = propeller_map.table
         def inverse(thrust):
-            result = propeller_map.rpm_for_thrust(thrust, "air", strict=True)
+            result = controller_map.rpm_for_thrust(thrust, "air", strict=True)
             return result.rpm, result.Q_Nm
         electrical = AirCommandMap(
             inverse, float(table.thrust_N[0, -1]), powertrain.ke_kt,
@@ -441,6 +444,12 @@ def prepare(
                 angle = trajectory["trajectory_heading_rad"]
                 delta = (distance * cos(angle), distance * sin(angle))
             reference = factory(*endpoints, xy, delta, ref_kind == "step")
+    controller_map = propeller_map
+    nominal = parameters(controller_map, powertrain)
+    trial_record = None
+    if plant_trial is not None:
+        propeller_map, powertrain, table_source, trial_record = apply_trial(
+            plant_trial, controller_map, powertrain, table_source)
     if fixed_duty or pid is not None or priority is not None:
         lookup = registry[static_capability]
         if lookup is PropellerMap.lookup:
@@ -459,6 +468,8 @@ def prepare(
     prop_geometry = propulsion["propeller"]
     radius = prop_geometry["params"]["D"] / 2
     sources = {
+        "propulsion_sides": {"version": 1, "controller": nominal, "plant": parameters(propeller_map, powertrain),
+                             "trial": trial_record},
         "propeller_geometry": {"source_kind": "model_geometry", **prop_geometry,
                                "units": {"D": "m", "P": "m", "band_m": "m"}},
         "drive_source": {"source_kind": "nominal_assumption", "motor": propulsion["motor"],
@@ -528,6 +539,8 @@ def prepare(
                     inputs["near_water"] = [near.height_ratio.tolist(), near.disk_loading.tolist(), near.gains.tolist()]
             if priority is not None or sensor is not None:
                 inputs["control_runtime"] = "priority_control_v1"
+            if trial_record is not None and trial_record["multiplier"] != 1:
+                inputs["plant"] = sources["propulsion_sides"]["plant"]
             digest = sha256(json.dumps(inputs, sort_keys=True, allow_nan=False).encode()).hexdigest()
     return PreparedModel(
         config, experiment_name, _freeze(snapshot),
@@ -548,7 +561,7 @@ def prepare(
                 moment_xy_B=(scenario["pulse_roll_Nm"], scenario["pulse_pitch_Nm"])),
         still, heave, -expm1(-clock.dt_s / scenario["control"]["wet_detection_tau_s"]) if wet or sensor is not None else 0.0, digest, priority, priority_command, sensor,
         mode == "attitude_priority" and sensor is None and scenario["crossing"] == "exit",
-        json.dumps(sources, allow_nan=False),
+        json.dumps(sources, allow_nan=False), controller_map,
     )
 
 

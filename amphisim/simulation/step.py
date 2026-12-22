@@ -180,7 +180,7 @@ def step(
         else:
             options = {}
             if wet:
-                table = model.propeller_map.table
+                table = model.controller_map.table
                 options = {"buoyancy_N": buoyancy_N, "added_mass_kg": added_mass,
                            "inverse": lambda thrust: table.inverse(thrust, in_water),
                            "max_thrust_N": table.thrust_limit(in_water)}
