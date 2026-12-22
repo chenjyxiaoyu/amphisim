@@ -548,7 +548,7 @@ def prepare(
                     inputs["near_water"] = [near.height_ratio.tolist(), near.disk_loading.tolist(), near.gains.tolist()]
             if priority is not None or sensor is not None:
                 inputs["control_runtime"] = "priority_control_v1"
-            if trial_record is not None and trial_record["multiplier"] != 1:
+            if plant != nominal:
                 inputs.update(controller=nominal, plant=sources["propulsion_sides"]["plant"])
             digest = sha256(json.dumps(inputs, sort_keys=True, allow_nan=False).encode()).hexdigest()
     return PreparedModel(
