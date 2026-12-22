@@ -46,6 +46,9 @@ class LinearWaves:
                                    out=np.zeros_like(components.wavevector_radpm), where=k[:, None] > 0)
         self.k = np.where(k > 0, k, components.omega_radps**2 / gravity)
 
+        self.omega_squared = components.omega_radps**2
+        self.depth_denominator = None if components.depth_m is None else -np.expm1(-2 * components.depth_m * self.k)
+
     def sample(self, points_W: ArrayLike, time_s: float) -> SurfaceSample:
         points = np.asarray(points_W, dtype=float)
         if points.shape[-1:] != (3,) or not np.isfinite(points).all() or not np.isfinite(time_s):
@@ -60,12 +63,12 @@ class LinearWaves:
             ch = cv = np.exp(z * self.k)
         else:
             z = np.maximum(z, -depth)
-            e = np.exp(z * self.k) / -np.expm1(-2 * depth * self.k)
+            e = np.exp(z * self.k) / self.depth_denominator
             arg = -2 * (z + depth) * self.k
             ch, cv = e * (1 + np.exp(arg)), e * -np.expm1(arg)
         velocity = np.concatenate(((omega * s * ch) @ self.direction,
                                    (omega * c * cv).sum(axis=-1, keepdims=True)), axis=-1)
-        acceleration = np.concatenate(((omega**2 * c * ch) @ self.direction,
-                                       (-omega**2 * s * cv).sum(axis=-1, keepdims=True)), axis=-1)
+        acceleration = np.concatenate(((self.omega_squared * c * ch) @ self.direction,
+                                       (-self.omega_squared * s * cv).sum(axis=-1, keepdims=True)), axis=-1)
         return SurfaceSample(s.sum(axis=-1), -c @ wave.wavevector_radpm,
                              (omega * c).sum(axis=-1), velocity, acceleration)

@@ -93,8 +93,7 @@ def sample(model, state, points, rpm, time_s, advance):
     gravity, dt = model.dry_body.gravity_mps2, model.clock.dt_s
     density = binding.hull.water_density_kg_m3
     rotation = points.R_WB
-    disk_points, _ = binding.grid.kinematics(rotation, points.hub_W, points.hub_velocity_W,
-                                            body.angular_velocity_B)
+    disk_points = points.hub_W[:, None, :] + binding.grid.offset_B @ rotation.T
     xyz = np.concatenate((points.hub_W, disk_points.reshape(-1, 3),
                           body.position_W[None, :], points.centers_W))
     centers = points.hub_W[:, :2]

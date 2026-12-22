@@ -61,7 +61,8 @@ class Sectional:
         kinematic = np.concatenate((np.broadcast_to(rotation.T, (len(ids), 3, 3)),
                                     np.cross(arm[:, None, :], np.eye(3)).transpose(0, 2, 1) * -1), axis=2)
         transpose = kinematic.transpose(0, 2, 1)
-        relative = (velocity - flow) @ rotation + np.cross(omega, arm)
+        arm_velocity = np.cross(omega, arm)
+        relative = (velocity - flow) @ rotation + arm_velocity
         f = wet.fraction
         growth = np.zeros_like(f) if fractions_prev is None else np.maximum(0, f - fractions_prev) / dt_s
         scale = self.mass_scale if growth_scale is None else growth_scale
@@ -79,7 +80,7 @@ class Sectional:
                      * self.area_B * relative * abs(relative))
         excitation = apply(transpose, apply(mass, acceleration @ rotation))
         transport = apply(transpose, apply(mass, np.cross(omega, relative)
-                                           - np.cross(omega, np.cross(omega, arm)))
+                                           - np.cross(omega, arm_velocity))
                           - np.cross(omega, momentum)
                           - growth[:, None] * apply(self.mass_B, relative))
         transport[:, 3:] += (np.cross(momentum, relative) - np.cross(omega, apply(rot, omega))
