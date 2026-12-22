@@ -473,8 +473,11 @@ def prepare(
         )
     prop_geometry = propulsion["propeller"]
     radius = prop_geometry["params"]["D"] / 2
+    plant = parameters(propeller_map, powertrain)
+    side_hashes = {name: sha256(json.dumps(params, sort_keys=True, allow_nan=False).encode()).hexdigest()
+                   for name, params in (("controller", nominal), ("plant", plant))}
     sources = {
-        "propulsion_sides": {"version": 1, "controller": nominal, "plant": parameters(propeller_map, powertrain),
+        "propulsion_sides": {"version": 1, "controller": nominal, "plant": plant, "sha256": side_hashes,
                              "trial": trial_record},
         "propeller_geometry": {"source_kind": "model_geometry", **prop_geometry,
                                "units": {"D": "m", "P": "m", "band_m": "m"}},
