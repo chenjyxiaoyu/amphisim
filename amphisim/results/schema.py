@@ -12,8 +12,8 @@ class Field:
     dtype: str = "float64"
     axis: str = "sample"
 
-    def sample_shape(self, term_count: int) -> tuple[int, ...]:
-        return tuple(term_count if size == "term" else size for size in self.shape)
+    def sample_shape(self, term_count: int, section_count: int = 0) -> tuple[int, ...]:
+        return tuple(term_count if size == "term" else section_count if size == "section" else size for size in self.shape)
 
 
 FIELDS = MappingProxyType({
@@ -72,3 +72,31 @@ WET_FIELDS = MappingProxyType({
     "hull_displaced_fraction": Field("1", "centered hull displaced fraction for growth"),
     "reference_position_world_m": Field("m", "current reference position in W", (3,)),
 })
+
+
+WAVE_FIELDS = MappingProxyType({
+    **WET_FIELDS,
+    "height_detection_m": Field("m", "hub clearance to detection surface", (4,)),
+    "clearance_rate_mps": Field("m/s", "hub clearance rate along current path", (4,)),
+    "wake_frame_step": Field("1", "latest committed dynamic frame, -1 when inactive", dtype="int64"),
+    "wake_frame_center_m": Field("m", "latest committed dynamic frame center in W", (2,)),
+    "wake_head_m": Field("m", "four source pressure heads for the next state", (4,)),
+    "wake_frame_correction_m": Field("m", "new frame minus extrapolated previous frame at current hubs", (4,)),
+    "vortex_depth_m": Field("m", "committed local vortex depth", (4,)),
+    "next_vortex_depth_m": Field("m", "next committed local vortex depth, current on final sample", (4,)),
+    "weight_next": Field("1", "candidate water weights for thrust and torque", (4, 2)),
+    "carried_water_kg": Field("kg", "adopted retained-water mass"),
+    "hull_pickup_kg": Field("kg", "retained mass picked up in each section", ("section",)),
+    "blade_film_mass_kg": Field("kg", "committed blade film mass", (4,)),
+    "blade_film_inertia_kg_m2": Field("kg·m²", "adopted blade film shaft inertia", (4,)),
+    "blade_film_torque_Nm": Field("N·m", "adopted blade film torque increment", (4,)),
+    "near_thrust_N": Field("N", "near-water thrust increment", (4,)),
+    "near_torque_Nm": Field("N·m", "near-water torque increment", (4,)),
+    "near_outside": Field("1", "active near-water correction clipped to calibration", (4,), "bool"),
+})
+
+
+def fields_for(row):
+    if "wake_frame_step" in row:
+        return WAVE_FIELDS
+    return WET_FIELDS if "regime" in row else FIELDS

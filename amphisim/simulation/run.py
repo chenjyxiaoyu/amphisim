@@ -108,6 +108,23 @@ def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
             "reference_position_world_m": view.reference.position_W,
             "command_limited": limited, "limit_reason": np.full(4, 2) if command is None else limited.astype(int),
         })
+        water = wet.water
+        if water is not None:
+            frame = view.current.medium.frame
+            row.update(
+                height_background_m=water.background, height_local_m=water.local,
+                height_detection_m=water.detection, clearance_rate_mps=water.path_rate,
+                wake_frame_step=-1 if frame is None else frame.step,
+                wake_frame_center_m=np.zeros(2) if frame is None else frame.center_m,
+                wake_head_m=water.head, wake_frame_correction_m=water.frame_correction,
+                vortex_depth_m=view.current.medium.vortex_depth,
+                next_vortex_depth_m=water.next_medium.vortex_depth,
+                weight_next=view.propeller.next_weight, carried_water_kg=water.carried_mass,
+                hull_pickup_kg=water.pickup, blade_film_mass_kg=water.film.mass_kg,
+                blade_film_inertia_kg_m2=water.film.inertia_kg_m2, blade_film_torque_Nm=water.film.torque_Nm,
+                near_thrust_N=water.near.thrust_increment_N, near_torque_Nm=water.near.torque_increment_Nm,
+                near_outside=water.near.height_clipped | water.near.loading_clipped,
+            )
     return row, tuple(term_id for batch in terms for term_id in batch.ids)
 
 
@@ -129,7 +146,7 @@ def simulate(
         raise ValueError("simulation requires prepared runtime bindings")
     restored = None if resume is None else restore(model, resume)
     if on_checkpoint is not None and model.model_digest is None:
-        raise ValueError("checkpoints require a versioned static-water model")
+        raise ValueError("checkpoints require a versioned crossing model")
     first = 0 if restored is None else restored.step
     started = perf_counter_ns()
     phase_ns = dict.fromkeys(("initialize", "record_setup", "cancel_check", "step", "record",

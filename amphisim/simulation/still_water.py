@@ -10,6 +10,7 @@ from amphisim.propeller.disk import DiskGrid, DiskWetting, still_water_wetting
 from amphisim.propeller.entry import Cavitation, VentilationParams
 from amphisim.propeller.exit import ExitCurve
 from amphisim.propeller.transition import DirectionSample, TransitionLoads, classify, evaluate
+from amphisim.simulation.water import WaterModels, WaterStep
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,6 +21,7 @@ class StillWaterBindings:
     depth_law: str
     ventilation: VentilationParams | None
     empirical_film: bool
+    water: WaterModels | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +32,7 @@ class StillWaterDiagnostics:
     detection: np.ndarray
     added_mass_kg: float
     hull_fraction: float
+    water: WaterStep | None = None
 
 
 def buoyancy(model, points):

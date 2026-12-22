@@ -8,7 +8,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
-from amphisim.results.schema import FIELDS, WET_FIELDS
+from amphisim.results.schema import FIELDS, WET_FIELDS, WAVE_FIELDS
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -20,7 +20,7 @@ class Archive:
 
 def read_history(path: Path, meta: dict) -> Mapping[str, np.ndarray]:
     """Verify the recorded dry-air layout and return independent read-only arrays."""
-    if meta["schema_version"] != 1 or meta["archive_kind"] not in {"dry_hover_core_v1", "still_water_v1"}:
+    if meta["schema_version"] != 1 or meta["archive_kind"] not in {"dry_hover_core_v1", "still_water_v1", "wave_crossing_v1"}:
         raise ValueError("unsupported archive schema")
     rotor_ids = [rotor["id"] for rotor in meta["resolved_config"]["vehicle"]["rotors"]]
     if len(rotor_ids) != 4 or len(set(rotor_ids)) != 4 or meta["rotor_ids"] != rotor_ids:
@@ -29,8 +29,8 @@ def read_history(path: Path, meta: dict) -> Mapping[str, np.ndarray]:
     first = runtime.get("first_sample_step", 0)
     if type(first) is not int or not 0 <= first <= runtime["intervals"]:
         raise ValueError("invalid first sample step")
-    wet = meta["archive_kind"] == "still_water_v1"
-    fields = WET_FIELDS if wet else FIELDS
+    wet = meta["archive_kind"] != "dry_hover_core_v1"
+    fields = {"still_water_v1": WET_FIELDS, "wave_crossing_v1": WAVE_FIELDS}.get(meta["archive_kind"], FIELDS)
     count = runtime["intervals"] + 1 - first
     term_ids = meta["manifest"]["history"]["term_ids"]
     history_meta = meta["manifest"]["history"]
@@ -45,7 +45,7 @@ def read_history(path: Path, meta: dict) -> Mapping[str, np.ndarray]:
         arrays = dict(file)
     for name, field in fields.items():
         array = arrays[name]
-        expected = (count, *field.sample_shape(len(term_ids)))
+        expected = (count, *field.sample_shape(len(term_ids), len(meta.get("float_ids", ()))))
         if array.shape != expected or array.dtype != np.dtype(field.dtype):
             raise ValueError(f"{name}: expected {expected} {field.dtype}, got {array.shape} {array.dtype}")
         bad = np.flatnonzero(~np.isfinite(array).reshape(count, -1).all(axis=1))

@@ -27,7 +27,14 @@ from amphisim.simulation.initialize import trim_air
 from amphisim.simulation.reference import HoverReference, SmoothReference
 from amphisim.simulation.static_heave import trim_still
 from amphisim.simulation.still_water import StillWaterBindings, buoyancy, sample
-from amphisim.environment.water_surface import StillWater
+from amphisim.environment.water_surface import LinearWaves, StillWater
+from amphisim.environment.spectrum import Components, generate
+from amphisim.environment.wake_grid import WakeGrid, depression
+from amphisim.hydrodynamics.added_inertia import Sectional
+from amphisim.hydrodynamics.hull_film import RetainedWater
+from amphisim.propeller.blade_film import BladeFilm
+from amphisim.propeller.near_water import NearWaterTable
+from amphisim.simulation.water import WaterModels
 from amphisim.hydrodynamics.hull_loads import CentralHull, evaluate_central
 from amphisim.propeller.disk import DiskGrid, still_water_wetting
 from amphisim.propeller.entry import VentilationParams, density_target
@@ -79,6 +86,20 @@ _STILL_IMPLEMENTATIONS = {
     ("transition.ventilation", "full"): VentilationParams,
     ("transition.cavitation", "on"): VentilationParams,
 
+    **{("water_surface.mode", mode): LinearWaves for mode in ("travel", "finite", "uniform", "random", "spectrum")},
+    ("wake_model", "analytic"): depression,
+    ("wake_model", "dynamic"): WakeGrid,
+    ("wave_load_model", "distributed"): WaterModels,
+    ("hull_hydro_model", "sectional"): Sectional,
+    ("rotational_inertia", "ellipsoid"): Sectional,
+    ("rotational_inertia", "bounded"): Sectional,
+    ("hull_film_model", "retained"): RetainedWater,
+    ("rotor_transition_model", "coupled"): evaluate,
+    ("blade_film_inertia", True): BladeFilm,
+    ("blade_film_torque", True): BladeFilm,
+    ("near_water_model", "bai025"): NearWaterTable,
+    ("near_water_model", "bai056"): NearWaterTable,
+    ("water_rate", "background"): sample,
 }
 
 
@@ -148,8 +169,8 @@ def _requested(snapshot: dict, *, fixed_duty: bool = False) -> tuple[Capability,
     if scenario["crossing"] != "hover" and scenario["recording"]["level"] == "full":
         result.remove(("recording.level", "full"))
     if fixed_duty:
-        if not dry and (scenario["crossing"] == "hover" or snapshot["environment"]["water_surface"]["mode"] != "still"):
-            raise ValueError("fixed-duty stepping requires a dry-air or still-water model")
+        if not dry and scenario["crossing"] == "hover":
+            raise ValueError("fixed-duty stepping requires a dry-air or crossing model")
         skipped = {"reference_mode", "control_mode", "observation_mode", "allocation",
                    "recording.level", "recording.plots", "horizontal_position_hold"}
         if not dry:
@@ -219,16 +240,24 @@ class PreparedModel:
                 "id": REFERENCE_TABLE_ID, "sha256": self.propeller_map.source_sha256,
             }
         if self.wet_step is not None:
-            result["model_version"] = "still_water_v1"
+            water = self.wet_step.water
+            result["model_version"] = "still_water_v1" if water is None else "wave_crossing_v1"
+            if water is not None:
+                result["background_wave"] = water.spectrum_source
+                result["wake_clock"] = {"stride": self.clock.wake_stride, "period_s": self.clock.wake_stride * self.clock.dt_s,
+                                        "selection": ("explicit_period" if "wake_period_s" in result["scenario"]["model_versions"]
+                                                      else "per_step_pickup_convergence_reference"),
+                                        "active": water.grid is not None,
+                                        "sampling": "causal_world_linear_extrapolation_v1",
+                                        "rate": "bilinear_committed_rate_plus_path_slope", "particle_flow": "background"}
             result["observations"] = {
                 "body_and_shaft": "ideal_committed_state",
-                "medium": "filtered_still_water_hub_clearance",
+                "medium": "filtered_detection_surface_hub_clearance",
                 "control_buoyancy": "current_distributed_buoyancy",
-                "control_added_mass": "current_centered_static_water_inertia",
+                "control_added_mass": "current_centered_inertia_estimate",
             }
             result["model_digest"] = self.model_digest
-            result["capability_gaps"] = ["waves", "wake", "retained_hull_film", "blade_film",
-                                         "near_water", "sectional_hydrodynamics", "sensor_observations"]
+            result["capability_gaps"] = ["sensor_observations"]
         return result
 
 
@@ -248,7 +277,7 @@ def prepare(
     ):
         raise ValueError("experiment_name must be a safe ID distinct from scenario_id")
     scenario = snapshot["scenario"]
-    wet = scenario["crossing"] != "hover" and snapshot["environment"]["water_surface"]["mode"] == "still"
+    wet = scenario["crossing"] != "hover"
     registry = dict(_IMPLEMENTATIONS)
     if wet:
         registry.update(_STILL_IMPLEMENTATIONS)
@@ -265,10 +294,12 @@ def prepare(
     if missing:
         raise MissingCapabilities(scenario_id, missing)
     timing = scenario["timing"]
-    clock = FixedClock.from_periods(
-        timing["dt_s"], timing["duration_s"], snapshot["effective_models"]["wake_period_s"],
-        timing.get("control_period_s"),
-    )
+    wake_period = snapshot["effective_models"]["wake_period_s"]
+    if scenario["wake_model"] == "dynamic" and "wake_period_s" not in scenario["model_versions"]:
+        # The prescribed pickup fixture exceeds the peak tolerance at coarser periods.
+        wake_period = timing["dt_s"]
+    clock = FixedClock.from_periods(timing["dt_s"], timing["duration_s"], wake_period,
+                                    timing.get("control_period_s"))
     vehicle = snapshot["vehicle"]
     rotor_positions = constant_array([rotor["position_mount_m"] for rotor in vehicle["rotors"]])
     segments = vehicle["hull"].get("segments")
@@ -408,13 +439,21 @@ def prepare(
             load_exit_curve(config.resource_root),
             DiskGrid.build(shaft_layout.axis_B, propeller_map.params.D / 2, propeller_map.params.hubR),
             transition["depth_law"], ventilation, scenario["hull_film_model"] == "empirical",
+            _water_models(snapshot, config.resource_root, displacement, geometry, propeller_map),
         )
+        if still.water is not None and heave:
+            raise ValueError("representative heave requires the symmetric static-water model")
         if implementations is None:
             curve = still.curve
             inputs = {"config": snapshot, "runtime": "still_water_v1", "fixed_duty": fixed_duty,
                       "static_map_sha256": propeller_map.source_sha256,
                       "exit_curve": [curve.fr_train, curve.x.tolist(), curve.thrust_weight.tolist(),
                                      curve.torque_weight.tolist()]}
+            if still.water is not None:
+                inputs.update(runtime="wave_crossing_v1", background=still.water.spectrum_source, wake_stride=clock.wake_stride)
+                if still.water.near is not None:
+                    near = still.water.near
+                    inputs["near_water"] = [near.height_ratio.tolist(), near.disk_loading.tolist(), near.gains.tolist()]
             digest = sha256(json.dumps(inputs, sort_keys=True, allow_nan=False).encode()).hexdigest()
     return PreparedModel(
         config, experiment_name, _freeze(snapshot),
@@ -435,3 +474,64 @@ def prepare(
                 moment_xy_B=(scenario["pulse_roll_Nm"], scenario["pulse_pitch_Nm"])),
         still, heave, -expm1(-clock.dt_s / scenario["control"]["wet_detection_tau_s"]) if wet else 0.0, digest,
     )
+
+
+def _water_models(snapshot, root, displacement, geometry, prop):
+    scenario, env, models = (snapshot[key] for key in ("scenario", "environment", "effective_models"))
+    settings = env["water_surface"]
+    mode, wake = settings["mode"], scenario["wake_model"]
+    coupled = scenario["rotor_transition_model"] == "coupled"
+    distributed = scenario["wave_load_model"] == "distributed"
+    use_sectional = scenario["hull_hydro_model"] == "sectional"
+    use_retained = scenario["hull_film_model"] == "retained"
+    film = BladeFilm(scenario["blade_film_inertia"], scenario["blade_film_torque"],
+                     scenario["blade_film_thickness_m"], scenario["blade_film_drain_time_s"],
+                     scenario["blade_film_torque_gain"], prop.params.BAR)
+    near_id = scenario["near_water_model"]
+    if (mode == "still" and wake == "off" and not (coupled or distributed or use_sectional or use_retained
+         or film.inertia or film.torque) and near_id == "off" and models["water_rate"] == "continuous"):
+        return None
+    gravity, density = env["gravity_mps2"], env["water_density_kg_m3"]
+    provenance = {"mode": mode}
+    if mode == "still":
+        surface = StillWater(settings.get("height_m", 0))
+    else:
+        fixed = settings.get("components")
+        if fixed is not None:
+            components = Components.from_fixed({**fixed, "depth_m": settings.get("depth_m")})
+            provenance["source"] = "explicit"
+        elif mode == "spectrum" and all(settings.get(key) == value for key, value in {
+            "period_s": .8, "significant_height_m": .1, "depth_m": 1., "seed": 15,
+            "direction_rad": np.deg2rad(35),
+        }.items()):
+            fixture = json.loads((root / "data/spectrum_48_seed15.json").read_text())
+            components = Components.from_fixed(fixture)
+            provenance.update(source="data/spectrum_48_seed15.json", algorithm=fixture["algorithm"], seed=fixture["seed"])
+        else:
+            args = {key: settings[key] for key in ("period_s", "amplitude_m", "phase_rad", "direction_rad",
+                                                   "depth_m", "significant_height_m", "seed") if key in settings}
+            components = generate(mode, gravity=gravity, wave_height_m=settings.get("height_m"), **args)
+            provenance.update(source="generated", algorithm=f"{mode}_v1", seed=settings.get("seed"))
+        provenance.update(depth_m=components.depth_m, **{key: getattr(components, key).tolist() for key in (
+            "omega_radps", "amplitude_m", "phase_rad", "wavevector_radpm")})
+        surface = LinearWaves(components, gravity)
+    radius = prop.params.D / 2
+    grid = (WakeGrid.build(radius, np.linalg.norm(geometry.hub_arm_B[:, :2], axis=1).max(), gravity)
+            if wake == "dynamic" else None)
+    hull = snapshot["vehicle"]["hull"]
+    sectional = (Sectional.build(displacement, density, hull["water_drag_area_m2"], scenario["added_mass_scale"],
+                                 scenario["hydro_drag_scale"], models["rotational_inertia"]) if use_sectional else None)
+    retained = (RetainedWater.build(displacement.shape_B_m2, scenario["hull_film_thickness_m"],
+                                    scenario["hull_film_drain_time_s"], density, gravity) if use_retained else None)
+    near = None
+    if near_id != "off":
+        calibration = json.loads((root / "configs/calibrations" / (scenario["near_water_calibration"] + ".json")).read_text())
+        row = calibration["profiles"][near_id]
+        near = NearWaterTable.from_coefficients(calibration["height_over_radius"], row["rpm"], row["radius_m"],
+                                               row["thrust_coefficient"], row["torque_coefficient"])
+    blades = {2: .60, 3: .74, 4: .83}
+    if coupled and wake != "off" and prop.params.B not in blades:
+        raise ValueError("vortex coupling requires a calibration for the configured blade count")
+    return WaterModels(surface, wake, grid, coupled, scenario["rotor_memory_scale"], blades.get(prop.params.B, 0.),
+                       distributed, sectional, retained, film, near, provenance, models["water_rate"] == "background",
+                       scenario.get("rotor_vortex", True))

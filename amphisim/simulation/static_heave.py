@@ -71,7 +71,8 @@ def trim_still(model):
     ref = float(prop.rpm_for_thrust(reference_thrust, "water", strict=True).rpm)
     state = RunState(body, speed, feed.duty, np.zeros(4, dtype=bool), previous_bus_V=feed.bus.bus_V,
                      directions=tuple(DirectionState(reference_rpm=ref) for _ in h),
-                     wet_detection=(points.hub_W[:, 2] < 0).astype(float))
+                     wet_detection=(points.hub_W[:, 2] < 0).astype(float),
+                     medium=None if model.wet_step.water is None else model.wet_step.water.initialize(body.position_W[:2]))
     shaft_residual = feed.bus.drive_Nm - torque
     balanced = (not clipped and np.max(abs(force)) <= 1e-6 * weight
                 and np.max(abs(moment)) <= 1e-6 * weight * model.dry_body.characteristic_length_m

@@ -15,7 +15,7 @@ class Checkpoint:
 def restore(model, checkpoint: Checkpoint) -> RunState:
     """Require full model identity and valid committed clock and wet state."""
     if model.wet_step is None or model.model_digest is None or checkpoint.model_digest != model.model_digest:
-        raise ValueError("checkpoint model digest does not match the prepared static-water model")
+        raise ValueError("checkpoint model digest does not match the prepared crossing model")
     state = checkpoint.state
     detection = state.wet_detection
     if (state.step > model.clock.intervals or len(state.directions) != 4
@@ -36,4 +36,31 @@ def restore(model, checkpoint: Checkpoint) -> RunState:
         state.hull_fraction is not None and not 0 <= state.hull_fraction <= 1
     ):
         raise ValueError("checkpoint hull state does not match the committed clock")
+    water, medium = model.wet_step.water, state.medium
+    if (water is None) != (medium is None):
+        raise ValueError("checkpoint medium state does not match the prepared model")
+    if medium is not None:
+        for value in (medium.wake_depth, medium.wake_target, medium.vortex_depth, medium.vortex_target):
+            if value is None or value.shape != (4,) or not np.isfinite(value).all() or np.any(value < 0):
+                raise ValueError("invalid checkpoint depression state")
+        sections = len(model.geometry.section_ids)
+        for value, shape, maximum in (
+            (medium.weights, (4, 2), 1), (medium.fractions, (sections,), 1),
+            (medium.carried, (sections,), np.inf), (medium.film_wetness, (4,), 1),
+        ):
+            if ((value is None) != (state.step == 0) or (value is not None and (
+                value.shape != shape or not np.isfinite(value).all() or np.any((value < 0) | (value > maximum))
+            ))):
+                raise ValueError("invalid checkpoint water or film memory")
+        frame, grid = medium.frame, water.grid
+        if (frame is None) != (grid is None):
+            raise ValueError("checkpoint wake frame does not match model")
+        if frame is not None:
+            stride = model.clock.wake_stride
+            if (type(frame.step) is not int or frame.step != state.step // stride * stride
+                or frame.center_m.shape != (2,) or frame.eta_m.shape != grid.damping.shape
+                or frame.rate_mps.shape != frame.eta_m.shape or frame.pending_head_m.shape != (4,)
+                or not all(np.isfinite(x).all() for x in (frame.center_m, frame.eta_m, frame.rate_mps, frame.pending_head_m))
+                or np.any(frame.pending_head_m < 0) or (frame.step == state.step and np.any(frame.pending_head_m))):
+                raise ValueError("invalid checkpoint wake clock or frame arrays")
     return state

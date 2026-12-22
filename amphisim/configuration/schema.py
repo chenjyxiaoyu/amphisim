@@ -36,6 +36,7 @@ SCENARIO = {
     "hull_hydro_model": "central sectional",
     "hull_film_model": "empirical retained off",
     "wake_model": "off analytic dynamic",
+    "rotor_vortex?": bool,
     "rotor_transition_model": "quasisteady coupled",
     "near_water_model": "off bai025 bai056",
     "control_mode": "pid attitude_priority wet_switch",

@@ -87,3 +87,51 @@ def evaluate_central(
         moments[6] = -(0.5 + 2*wet) * (inertia @ omega)
     return CentralLoads(a, f, ma, LoadTerms(ids, ("hull",) * len(ids),
                                             ("central_v1",) * len(ids), adopted, forces, moments))
+
+
+def distributed_pressure(wet, ids, rotation, acceleration, density):
+    """Incident pressure at the wet centers, independent of inertial excitation."""
+    force = (density * wet.volume_m3)[:, None] * acceleration
+    return LoadTerms(tuple("incident.distributed." + name for name in ids), ids,
+                     ("wet_center_v1",) * len(ids), wet.valid, force,
+                     np.cross(wet.centroid_B, force @ rotation))
+
+
+def assemble_wet_hull(hull, wet, ids, *, rotation, body, clearance, clearance_rate, center_flow,
+                      wet_flow, previous_fraction, previous_section_fraction, previous_carried,
+                      sectional, distributed, retained, empirical, section_arms, inertia, dt_s):
+    """Choose one hull drag/inertia model, one incident pressure model and one film model."""
+    density = hull.water_density_kg_m3
+    wet_ratio = wet.volume_m3.sum() / hull.displacement_m3
+    central = evaluate_central(
+        hull, clearance_m=clearance, velocity_W=body.velocity_W, angular_velocity_B=body.angular_velocity_B,
+        inertia_B=inertia, water_velocity_W=center_flow.velocity_W, water_acceleration_W=center_flow.acceleration_W,
+        surface_path_rate_mps=body.velocity_W[2] - clearance_rate[0],
+        previous_fraction=previous_fraction, empirical_film=empirical,
+        damping_fraction=float(wet_ratio) if sectional is None else 0.,
+        incident_pressure=not distributed and sectional is None, added_inertia=sectional is None,
+        drag=sectional is None,
+    )
+    terms = [central.terms]
+    if distributed:
+        terms.append(distributed_pressure(wet, ids, rotation, wet_flow.acceleration_W, density))
+    elif sectional is not None:
+        pressure = density * wet.volume_m3.sum() * center_flow.acceleration_W
+        terms.append(LoadTerms(("incident.center_section_volume",), ("hull",), ("sectional_v1",), [True],
+                               pressure[None], np.zeros((1, 3))))
+    added = None
+    if sectional is not None:
+        added, term = sectional.evaluate(wet, ids, rotation, body.velocity_W, body.angular_velocity_B,
+                                          wet_flow.velocity_W, wet_flow.acceleration_W, previous_section_fraction, dt_s)
+        terms.append(term)
+        velocity = body.velocity_W
+        speed = np.r_[np.repeat(np.linalg.norm(velocity[:2]), 2), abs(velocity[2])]
+        force = -.5 * hull.air_density_kg_m3 * hull.air_area_m2 * (1-wet_ratio) * speed * velocity
+        terms.append(LoadTerms(("drag.air.sectional_exposure",), ("hull",), ("sectional_v1",), [True],
+                               force[None], np.zeros((1, 3))))
+    carried = pickup = np.zeros(len(ids))
+    if retained is not None:
+        carried, pickup, term = retained.evaluate(wet.fraction, previous_section_fraction, previous_carried,
+                                                  clearance_rate[1:], dt_s, ids, section_arms, rotation)
+        terms.append(term)
+    return central, tuple(terms), added, carried, pickup

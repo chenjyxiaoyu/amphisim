@@ -52,6 +52,7 @@ class ImportTests(unittest.TestCase):
                             if name == "amphisim.simulation.build" and ".".join(target.split(".")[:3]) in {
                                 "amphisim.simulation.initialize", "amphisim.simulation.reference",
                                 "amphisim.simulation.static_heave", "amphisim.simulation.still_water",
+                                "amphisim.simulation.water",
                             }:
                                 # Assembly binds the startup strategy, with no reverse import.
                                 continue

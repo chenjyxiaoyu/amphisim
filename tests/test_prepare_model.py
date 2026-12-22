@@ -48,8 +48,9 @@ class PrepareTests(unittest.TestCase):
         self.assertIn(("blade_film_inertia", True), required)
         with self.assertRaises(MissingCapabilities) as failure:
             prepare(cfg, ROOT, implementations={required[0]: lambda: None})
-        self.assertEqual(failure.exception.missing, tuple(key for key in required if key[0] not in {"rigid_body", "motion_mode", "static_map", "powertrain", "observation_mode"}))
-        self.assertIn("wake_model=dynamic", str(failure.exception))
+        self.assertEqual(failure.exception.missing,
+                         (("reference_mode", "ramp"), ("control_mode", "attitude_priority"), ("horizontal_position_hold", True)))
+        self.assertNotIn(("wake_model", "dynamic"), failure.exception.missing)
         self.assertIn("spectrum_coupled_exit", str(failure.exception))
 
     def test_rejects_resource_root_mismatch(self):

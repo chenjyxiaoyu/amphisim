@@ -161,4 +161,5 @@ def assess_still(history, manifest):
         failure = {"check": failed, "step": step, "time_s": None if step is None else step * dt}
     return {"passed": all(checks.values()), "checks": checks, "crossings": crossings, "metrics": metrics,
             "first_failure": failure, "rules_version": "still_water_v1", "stability": stability,
-            "evidence_level": "numerical_still_water", "warnings": []}
+            "evidence_level": ("numerical_wave_crossing" if resolved.get("model_version") == "wave_crossing_v1"
+                               else "numerical_still_water"), "warnings": []}

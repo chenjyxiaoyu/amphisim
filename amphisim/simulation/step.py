@@ -14,6 +14,7 @@ from amphisim.propeller import PropellerLoad
 from amphisim.simulation.still_water import StillWaterDiagnostics, sample as sample_still
 from amphisim.propeller.transition import TransitionLoads
 from amphisim.simulation.state import RunState
+from amphisim.simulation.water import sample as sample_water
 from amphisim.vehicle.assembly import assemble, rotor_terms
 from amphisim.vehicle.geometry import Kinematics, kinematics
 
@@ -102,17 +103,30 @@ def step(
     hull_fraction = state.hull_fraction
     pid_options = {}
     version = "static_air"
+    medium = state.medium
+    water = added_matrix = film_inertia = None
+    carried_mass = 0.
     if wet:
-        propeller, disk, samples, buoyancy, hull = sample_still(model, state, points, workspace._shaft_rpm, time_s)
+        if model.wet_step.water is None:
+            propeller, disk, samples, buoyancy, hull = sample_still(model, state, points, workspace._shaft_rpm, time_s)
+            terms = (buoyancy, hull.terms)
+            detection_clearance = clearance = points.hub_W[:, 2]
+        else:
+            water = sample_water(model, state, points, workspace._shaft_rpm, time_s, advance)
+            propeller, disk, samples = water.propeller, water.disk, water.directions
+            buoyancy, hull = water.buoyancy, water.hull
+            terms = (buoyancy, *water.terms)
+            added_matrix, carried_mass = water.added_matrix, water.carried_mass
+            detection_clearance, clearance = water.detection, water.local
+            film_inertia = water.film.inertia_kg_m2
+            medium = water.next_medium
         extra_mass = hull.added_mass_kg
-        terms = (buoyancy, hull.terms)
         directions = tuple(item.candidate for item in samples)
         valid = np.array([item.reference_valid for item in directions])
         hull_fraction = hull.displaced_fraction
-        clearance = points.hub_W[:, 2]
-        wet_detection = wet_detection + ((clearance < 0) - wet_detection) * model.wet_detection_alpha
-        diagnostics = StillWaterDiagnostics(clearance, disk, samples, wet_detection, extra_mass, hull_fraction)
-        version = "still_transition_v1"
+        wet_detection = wet_detection + ((detection_clearance < 0) - wet_detection) * model.wet_detection_alpha
+        diagnostics = StillWaterDiagnostics(clearance, disk, samples, wet_detection, extra_mass, hull_fraction, water)
+        version = "still_transition_v1" if water is None else "wave_transition_v1"
     else:
         propeller = bindings.lookup_air(workspace._shaft_rpm)
         terms = (bindings.damping_load(state.body.angular_velocity_B),)
@@ -143,12 +157,12 @@ def step(
     electrical = advance_motor(
         duty, speed, propeller.Q_Nm, dt_s, model.powertrain, model.shaft_layout,
         previous_bus_V=state.previous_bus_V, step=index, time_s=time_s,
-        solve_bus=bindings.solve_bus, representative=model.heave,
+        solve_bus=bindings.solve_bus, representative=model.heave, film_inertia_kg_m2=film_inertia,
     )
     rotor = rotor_terms(model.geometry.rotor_ids, points.R_WB, model.geometry.hub_arm_B,
                         model.shaft_layout.axis_B, propeller.T_N, electrical.shaft.reaction_torque_B_Nm,
                         version=version)
-    loads = assemble(rotor, *terms, pulse, added_mass_kg=extra_mass)
+    loads = assemble(rotor, *terms, pulse, added_mass_kg=extra_mass, added_inertia=added_matrix, carried_mass_kg=carried_mass)
     body = model.body_solver(model.dry_body, state.body, loads, dt_s, step=index, advance=advance)
 
     bus = electrical.bus
@@ -172,5 +186,5 @@ def step(
     candidate = RunState(next_body, electrical.shaft.omega_next_radps, duty,
                          valid, step=index + 1, previous_bus_V=electrical.bus.bus_V,
                          height_integral_m_s=integral, directions=directions,
-                         hull_fraction=hull_fraction, wet_detection=wet_detection)
+                         hull_fraction=hull_fraction, wet_detection=wet_detection, medium=medium)
     return view, candidate

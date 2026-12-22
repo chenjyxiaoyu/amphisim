@@ -76,3 +76,12 @@ def still_water_wetting(grid: DiskGrid, R_WB: ArrayLike, hub_clearance_m: ArrayL
     tolerance = 8 * np.finfo(float).eps * grid.radius_m
     return DiskWetting(soft, soft.mean(axis=1), hard, lo, hi, points.min(axis=1), points.max(axis=1),
                        (lo <= tolerance) & (hi >= -tolerance), h < 0, points < 0)
+
+
+def sampled_wetting(point_clearance, hub_clearance, band):
+    """Use quadrature extrema and area for a spatially varying surface."""
+    lo, hi = point_clearance.min(axis=1), point_clearance.max(axis=1)
+    soft = np.clip((band - point_clearance) / (2 * band), 0, 1)
+    wet = point_clearance < 0
+    return DiskWetting(soft, soft.mean(axis=1), wet.mean(axis=1), lo, hi, lo, hi,
+                       (lo <= 0) & (hi >= 0), hub_clearance < 0, wet)

@@ -17,7 +17,8 @@ from amphisim.results.six_dof import (
 )
 from amphisim.simulation.build import prepare
 from amphisim.simulation.checkpoint import Checkpoint, restore
-from amphisim.simulation.state import RunState
+from amphisim.simulation.state import MediumState, RunState
+from amphisim.environment.wake_grid import WakeFrame
 from amphisim.core.types import BodyState
 from amphisim.propeller.transition import DirectionState
 from amphisim.simulation.run import simulate
@@ -41,6 +42,11 @@ def load_checkpoint(path: str | Path) -> Checkpoint:
             **{**item, "samples": tuple(map(tuple, item["samples"])),
                "deep_samples": tuple(map(tuple, item["deep_samples"]))},
         ) for item in state["directions"])
+        medium = state.get("medium")
+        if medium is not None:
+            if medium["frame"] is not None:
+                medium["frame"] = WakeFrame(**medium["frame"])
+            state["medium"] = MediumState(**medium)
         checkpoint = Checkpoint(data["model_digest"], RunState(**state))
         return checkpoint
     except (KeyError, TypeError, ValueError) as error:
@@ -69,7 +75,7 @@ def _metadata(model, result) -> dict:
     }
     return {
         "schema_version": 1,
-        "archive_kind": "still_water_v1" if model.wet_step is not None else "dry_hover_core_v1",
+        "archive_kind": resolved.get("model_version", "dry_hover_core_v1"),
         "scenario_id": resolved["scenario_id"],
         "case": resolved["case"],
         "status": result.status,
@@ -88,9 +94,9 @@ def _metadata(model, result) -> dict:
                     "platform": platform.platform(),
                     "duration_s": model.clock.time_s(model.clock.intervals),
                     "control_period_s": model.clock.control_period_s,
-                    "wake_period_s": None, "python": platform.python_version(), "numpy": np.__version__,
+                    "wake_period_s": resolved.get("wake_clock", {}).get("period_s"), "python": platform.python_version(), "numpy": np.__version__,
                     "phase_ns": result.report.phase_ns, "peak_rss_bytes": result.report.peak_rss_bytes},
-        "wave_components": [],
+        "wave_components": resolved.get("background_wave", []),
         "trim": None if trim is None else asdict(trim),
         "initial_state": initial,
         "final_state": None if state is None else asdict(state),

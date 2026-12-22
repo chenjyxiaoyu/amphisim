@@ -93,3 +93,8 @@ class Reference:
             if vector.shape != (3,) or not np.isfinite(vector).all():
                 raise ValueError(f"reference {field} must be a finite three-vector")
             object.__setattr__(self, field, vector)
+
+
+def relax(value, target, dt_s, time_constant):
+    """Exact update over one interval of a frozen first-order target."""
+    return value + (target - value) * -np.expm1(-dt_s / time_constant)

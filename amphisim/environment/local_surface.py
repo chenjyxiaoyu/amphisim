@@ -20,10 +20,21 @@ class SurfaceBatch:
         return (z - self.background.eta_m, z - self.detection.eta_m, z - self.local.eta_m)
 
 
-def sample(surface: StillWater, points_W: ArrayLike, time_s: float) -> SurfaceBatch:
-    """With no disturbance, use the same static solution for all three layers."""
-    background = surface.sample(points_W, time_s)
-    return SurfaceBatch(background, background, background, ("still", "background", "detection"))
+def sample(surface, points_W: ArrayLike, time_s: float, *, wake=None, vortex=None, background=None) -> SurfaceBatch:
+    """Sample each layer once. Disturbances change only geometry."""
+    background = surface.sample(points_W, time_s) if background is None else background
+    def add(base, correction):
+        if correction is None:
+            return base
+        h, slope, rate = correction(points_W)
+        return SurfaceSample(base.eta_m + h, base.slope + slope, base.eta_rate_mps + rate,
+                             base.velocity_W, base.acceleration_W)
+
+    detection = add(background, wake)
+    return SurfaceBatch(background, detection, add(detection, vortex),
+                        ("still" if isinstance(surface, StillWater) else "waves",
+                         "background" if wake is None else "wake",
+                         "detection" if vortex is None else "vortex"))
 
 
 def clearance_rates(batch: SurfaceBatch, velocity_W: ArrayLike) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

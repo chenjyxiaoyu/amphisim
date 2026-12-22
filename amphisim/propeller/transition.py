@@ -178,3 +178,25 @@ def evaluate(
                            air.Q_Nm + used[..., 1] * (water.Q_Nm - air.Q_Nm),
                            target, used, next_weight, fr, outside, air.rpm_clipped,
                            entry_outside & (state == "entering"), diagnostic)
+
+
+def vortex_targets(reference_rpm, background_clearance, detection_clearance, *, radius, band,
+                   gravity, coefficient, up_cosine):
+    """Vortex equilibrium and exit-reference pit from confirmed or estimated shaft reference."""
+    fr = np.where(reference_rpm > 0, reference_rpm / 60 * np.sqrt(radius / gravity), .7)
+    depth = coefficient * radius * np.minimum(1.5, fr)
+
+    def window(clearance):
+        top = np.clip((1.5 + clearance / radius) / .75, 0, 1)
+        submerged = np.clip(-clearance / np.maximum(depth, band), 0, 1)
+        return depth * top**2 * (3 - 2*top) * submerged**2 * (3 - 2*submerged)
+
+    return window(background_clearance), .85 * window(detection_clearance) * up_cosine
+
+
+def downwash_head(air_thrust, near_thrust, local_clearance, thrust_weight, *, width, band, density, gravity,
+                  up_cosine, coupled):
+    fraction = np.clip(.5 + local_clearance / (2 * band), 0, 1) * up_cosine
+    if not coupled:
+        fraction *= 1 - thrust_weight
+    return np.maximum(0, fraction * air_thrust + near_thrust) / (np.pi * width**2 * density * gravity)

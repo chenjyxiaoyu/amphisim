@@ -8,6 +8,27 @@ from numpy.typing import NDArray
 
 from amphisim.core.types import BodyState, constant_array
 from amphisim.propeller.transition import DirectionState
+from amphisim.environment.wake_grid import WakeFrame
+
+
+@dataclass(frozen=True, slots=True)
+class MediumState:
+    frame: WakeFrame | None = None
+    weights: np.ndarray | None = None
+    wake_depth: np.ndarray | None = None
+    wake_target: np.ndarray | None = None
+    vortex_depth: np.ndarray | None = None
+    vortex_target: np.ndarray | None = None
+    fractions: np.ndarray | None = None
+    carried: np.ndarray | None = None
+    film_wetness: np.ndarray | None = None
+
+    def __post_init__(self):
+        for name in ("weights", "wake_depth", "wake_target", "vortex_depth", "vortex_target",
+                     "fractions", "carried", "film_wetness"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, constant_array(value))
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -23,6 +44,7 @@ class RunState:
     directions: tuple[DirectionState, ...] = ()
     hull_fraction: float | None = None
     wet_detection: NDArray[np.float64] | None = None
+    medium: MediumState | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.step, bool) or not isinstance(self.step, Integral) or self.step < 0:
