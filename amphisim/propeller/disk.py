@@ -1,0 +1,73 @@
+"""Equal-area disk quadrature, rigid point motion and still-water wet geometry."""
+
+from dataclasses import dataclass
+
+import numpy as np
+from numpy.typing import ArrayLike
+
+from amphisim.core.types import constant_array
+
+
+@dataclass(frozen=True, slots=True)
+class DiskGrid:
+    offset_B: np.ndarray
+    axis_B: np.ndarray
+    radius_m: float
+
+    @classmethod
+    def build(cls, axes_B: ArrayLike, radius_m: float, hub_ratio: float = 0.15,
+              *, rings: int = 4, sectors: int = 12):
+        axes = np.asarray(axes_B, dtype=float)
+        if axes.ndim != 2 or axes.shape[1] != 3 or not np.allclose(
+            np.linalg.norm(axes, axis=1), 1, rtol=0, atol=1e-12,
+        ):
+            raise ValueError("disk axes must be unit vectors")
+        if not np.isfinite(radius_m) or radius_m <= 0 or not 0 <= hub_ratio < 1 or min(rings, sectors) < 1:
+            raise ValueError("invalid disk grid")
+        seeds = np.eye(3)[np.argmin(abs(axes), axis=1)]
+        e1 = np.cross(axes, seeds)
+        e1 /= np.linalg.norm(e1, axis=1)[:, None]
+        e2 = np.cross(axes, e1)
+        radial = radius_m * np.sqrt(hub_ratio**2 + (1 - hub_ratio**2) * (np.arange(rings) + 0.5) / rings)
+        theta = 2 * np.pi * (np.arange(sectors) + 0.5) / sectors
+        offsets = radial[None, :, None, None] * (
+            np.cos(theta)[None, None, :, None] * e1[:, None, None, :]
+            + np.sin(theta)[None, None, :, None] * e2[:, None, None, :]
+        )
+        return cls(constant_array(offsets.reshape(axes.shape[0], -1, 3)), constant_array(axes), radius_m)
+
+    def kinematics(self, R_WB: ArrayLike, hub_W: ArrayLike, hub_velocity_W: ArrayLike,
+                   angular_velocity_B: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
+        R = np.asarray(R_WB)
+        return (np.asarray(hub_W)[:, None, :] + self.offset_B @ R.T,
+                np.asarray(hub_velocity_W)[:, None, :] + np.cross(angular_velocity_B, self.offset_B) @ R.T)
+
+
+@dataclass(frozen=True, slots=True)
+class DiskWetting:
+    point_fraction: np.ndarray
+    wet_fraction: np.ndarray
+    geometric_fraction: np.ndarray
+    min_clearance_m: np.ndarray
+    max_clearance_m: np.ndarray
+    contact: np.ndarray
+
+
+def still_water_wetting(grid: DiskGrid, R_WB: ArrayLike, hub_clearance_m: ArrayLike,
+                        point_clearance_m: ArrayLike, band_m: float) -> DiskWetting:
+    """Return the soft annulus quadrature and exact full-circle intersection for a plane."""
+    h = np.asarray(hub_clearance_m, dtype=float)
+    points = np.asarray(point_clearance_m, dtype=float)
+    if points.shape != grid.offset_B.shape[:2] or h.shape != points.shape[:1]:
+        raise ValueError("disk clearance shape mismatch")
+    if not np.isfinite(band_m) or band_m <= 0 or not np.isfinite(h).all() or not np.isfinite(points).all():
+        raise ValueError("wetting requires finite clearances and a positive band")
+    axis_W = grid.axis_B @ np.asarray(R_WB).T
+    span = grid.radius_m * np.linalg.norm(axis_W[:, :2], axis=1)
+    ratio = np.divide(h, span, out=np.sign(h), where=span > 0)
+    ratio = np.clip(ratio, -1, 1)
+    hard = (np.arccos(ratio) - ratio * np.sqrt(1 - ratio**2)) / np.pi
+    soft = np.clip((band_m - points) / (2 * band_m), 0, 1)
+    lo, hi = h - span, h + span
+    tolerance = 8 * np.finfo(float).eps * grid.radius_m
+    return DiskWetting(soft, soft.mean(axis=1), hard, lo, hi, (lo <= tolerance) & (hi >= -tolerance))
