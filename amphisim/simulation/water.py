@@ -14,7 +14,7 @@ from amphisim.hydrodynamics.buoyancy import WetGeometry, distributed_terms, imme
 from amphisim.hydrodynamics.hull_film import RetainedWater
 from amphisim.hydrodynamics.hull_loads import CentralLoads, assemble_wet_hull
 from amphisim.propeller import blade_film, near_water
-from amphisim.propeller.disk import DiskWetting, sampled_wetting, still_water_wetting
+from amphisim.propeller.disk import load_targets, DiskWetting, sampled_wetting, still_water_wetting
 from amphisim.propeller.transition import DirectionSample, TransitionLoads, classify, downwash_head, evaluate, vortex_targets
 from amphisim.simulation.state import MediumState
 
@@ -150,7 +150,9 @@ def sample(model, state, points, rpm, time_s, advance):
                      gravity_mps2=gravity, strategy=binding.depth_law, previous_weight=previous.weights,
                      memory_scale=water.memory_scale, coupled=water.coupled, background_clearance_m=h0,
                      vortex_reference_m=d_ref, ventilation=binding.ventilation, disk_wet_fraction=disk.wet_fraction,
-                     air_load=air)
+                     air_load=air, load_target=load_targets(binding.grid, disk, binding.weighting),
+                     directional_memory=binding.directional_memory,
+                     direction=[item.candidate.direction for item in directions])
     near = near_water.evaluate(water.near, background_clearance_m=h0, radius_m=radius,
                                air_thrust_N=air.T_N, air_torque_Nm=air.Q_Nm,
                                thrust_water_weight=rotor.used[:, 0], torque_water_weight=rotor.used[:, 1],

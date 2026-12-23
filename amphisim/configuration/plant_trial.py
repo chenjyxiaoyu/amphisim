@@ -18,7 +18,8 @@ _COLUMNS = {"thrust_air_N": ("thrust_N", 0), "thrust_water_N": ("thrust_N", 1),
 
 def parameters(prop, bus):
     return {"motor": asdict(bus.motor_params[0]), "battery": asdict(bus.battery),
-            "table_sha256": prop.source_sha256 if prop else None}
+            "table_sha256": prop.source_sha256 if prop else None,
+            **({"interpolation": prop.table.interpolation} if prop and prop.table.interpolation != "linear_rpm_v1" else {})}
 
 
 def apply_trial(request, prop, bus, source):

@@ -45,6 +45,18 @@ def restore(model, checkpoint: Checkpoint) -> RunState:
     ):
         raise ValueError("checkpoint hull state does not match the committed clock")
     water, medium = model.wet_step.water, state.medium
+    if water is None and model.wet_step.directional_memory is not None:
+        if state.step == 0 and medium is None:
+            return state
+        weights = None if medium is None else medium.weights
+        if (weights is None or weights.shape != (4, 2) or not np.isfinite(weights).all()
+            or np.any((weights < 0) | (weights > 1))):
+            raise ValueError("invalid checkpoint directional memory")
+        if any(getattr(medium, field) is not None for field in
+               ("frame", "wake_depth", "wake_target", "vortex_depth", "vortex_target",
+                "fractions", "carried", "film_wetness", "section_clearance")):
+            raise ValueError("unexpected wave state in a static-water checkpoint")
+        return state
     if (water is None) != (medium is None):
         raise ValueError("checkpoint medium state does not match the prepared model")
     if medium is not None:

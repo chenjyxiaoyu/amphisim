@@ -1,12 +1,14 @@
 """Open-loop common-load nominal drive experiment."""
+from dataclasses import replace
 import json
 from pathlib import Path
 
 import numpy as np
 
-from amphisim.motor import advance
+from amphisim.motor import BatteryParams, SharedBus, advance
 from amphisim.simulation.build import prepare_scenario
 from amphisim.simulation.initialize import initialize
+from amphisim.validation.drive_energy import audit_energy
 from amphisim.validation.paired_trials import DRIVE_FACTORS, write
 
 VOLTAGE = "open_circuit_voltage_V"
@@ -17,18 +19,32 @@ LOW = {"voltage":dict(factor=VOLTAGE,multiplier=DRIVE_FACTORS[VOLTAGE][0]),
        "joint":JOINT}
 
 
-def response(model, initial, duty, load):
+def response(model, initial, duty, load, *, energy=False, film=None):
     dt = model.clock.dt_s
     speed = initial
     rows = []
+    accounting = []
+    if film is None:
+        film = np.zeros((len(load)+1,4))
     for k, (u, q) in enumerate(zip(duty,load,strict=True)):
-        step = advance(u,speed,q,dt,model.powertrain,model.shaft_layout,step=k,time_s=k*dt)
+        step = advance(u,speed,q,dt,model.powertrain,model.shaft_layout,film_inertia_kg_m2=film[k] if energy else None,step=k,time_s=k*dt)
         b, s = step.bus, step.shaft
         rows.append(dict(bus_V=b.bus_V, I_A=b.I_A, limited=b.current_limited,
                          omega_radps=s.omega_next_radps, acceleration=(s.omega_next_radps-speed)/dt,
                          residual_V=b.residual_V, residual_Nm=s.residual_Nm))
+        if energy:
+            accounting.append(dict(t=k*dt, rpm=speed*30/np.pi, I=b.I_A, Ibat=b.pack_A,
+                bus=b.bus_V, effective_duty=b.effective_duty, esc_loss_W=b.esc_loss_W, shaft_drive_Nm=b.drive_Nm,
+                shaft_stop_Nm=s.stop_reaction_Nm, Q=q, step_load_torque_Nm=s.Qstep_Nm,
+                effective_shaft_inertia_kg_m2=s.effective_inertia_kg_m2))
         speed = s.omega_next_radps
-    return {key:np.array([r[key] for r in rows]) for key in rows[0]}
+    result = {key:np.array([r[key] for r in rows]) for key in rows[0]}
+    if not energy:
+        return result
+    accounting.append(dict(accounting[-1], t=len(duty)*dt, rpm=speed*30/np.pi,
+                           effective_shaft_inertia_kg_m2=model.powertrain.shaft_inertia_kg_m2+film[-1]))
+    history = {key: np.asarray([row[key] for row in accounting]) for key in accounting[0]}
+    return result, history, audit_energy(history,model.powertrain)
 
 
 def intervals(mask, dt):
@@ -54,13 +70,17 @@ def run(inputs, replay, output):
     report = dict(scope="nominal calculation only", segments_s=np.arange(4)*n*dt,
                   requests=requests, results={}, single_step=reference["single_step"])
     traces = {}
+    report["energy"] = {}
     for field, levels in DRIVE_FACTORS.items():
         if field not in (VOLTAGE, GAIN):
             for scale in levels:
                 requests[f"{field}-{scale:g}"] = dict(factor=field, multiplier=scale)
     for name, request in requests.items():
         variant = prepare_scenario(inputs,"still_exit",{}, {},plant_trial=request)
-        out = response(variant,start,duty,load)
+        out, raw, audit = response(variant,start,duty,load,energy=True)
+        report["energy"][name] = {key: audit[key] for key in ("status","intervals","channels")}
+        np.savez_compressed(output/(name+".energy.npz"), **raw)
+        write(output/(name+".energy.json"),audit)
         traces[name] = out
         report["results"][name] = dict(sides=variant.manifest()["propulsion_sides"],
             limited_s=out["limited"].sum(axis=0)*dt,
@@ -100,6 +120,24 @@ def run(inputs, replay, output):
         for key,x in air(variant).items():
             np.testing.assert_array_equal(x,base[key])
     report["pure_air_controls_equal"] = True
+    zero = np.zeros((12,4))
+    one = np.ones_like(zero)
+    effective_film = np.linspace(0.,1e-6,13)[:,None]*np.ones(4)
+    battery = model.powertrain.battery
+    no_resistance = replace(model,powertrain=SharedBus(model.powertrain.rotor_ids,
+        model.powertrain.motor_params,BatteryParams(battery.open_circuit_voltage_V,0.)))
+    for name, speed, u, q, film in (
+        ("zero_resistance",np.zeros(4),one,zero,None),
+        ("startup_limit",np.zeros(4),one,zero,None),
+        ("power_off",start,zero,np.tile(load[0],(12,1)),None),
+        ("mismatch",start,one,np.tile(load[0]*[0,1,2,3],(12,1)),None),
+        ("film_exchange",start,one,zero,effective_film),
+    ):
+        _, raw, audit = response(no_resistance if name == "zero_resistance" else model,
+                                 speed,u,q,energy=True,film=film)
+        report["energy"][name] = {key: audit[key] for key in ("status","intervals","channels")}
+        np.savez_compressed(output/(name+".energy.npz"),**raw)
+        write(output/(name+".energy.json"),audit)
     write(output/"drive.json",report)
 
 

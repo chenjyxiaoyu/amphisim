@@ -9,7 +9,7 @@ from numpy.typing import ArrayLike
 from amphisim.core.types import BodyState
 from amphisim.environment.local_surface import SurfaceBatch, clearance_rates, sample
 from amphisim.environment.water_surface import StillWater
-from amphisim.propeller.disk import DiskGrid, DiskWetting, still_water_wetting
+from amphisim.propeller.disk import DiskGrid, DiskWetting, load_targets, still_water_wetting
 from amphisim.propeller.entry import VentilationParams
 from amphisim.propeller.exit import ExitCurve
 from amphisim.propeller.transition import DirectionSample, DirectionState, TransitionLoads, classify, evaluate
@@ -34,6 +34,7 @@ def evaluate_prescribed(
     *, surface: StillWater = StillWater(), strategy: str = "edge", memory_scale: float = 0.0,
     coupled: bool = False, initial_reference_rpm: ArrayLike | None = None,
     ventilation: VentilationParams | None = None,
+    weighting: str = 'legacy', rings: int = 4, sectors: int = 12, directional_memory=None,
 ) -> tuple[tuple[PrescribedSample, ...], tuple[Crossing, ...]]:
     """Sample static water, evaluate per-rotor memory candidates and score geometric events."""
     propeller = model.propeller_map
@@ -51,7 +52,9 @@ def evaluate_prescribed(
         raise ValueError("estimated rotor references must be finite nonnegative RPM values")
     states = tuple(DirectionState(reference_rpm=ref) for ref in refs)
     radius, band = propeller.params.D / 2, propeller.params.band_m
-    grid = DiskGrid.build(model.shaft_layout.axis_B, radius, propeller.params.hubR)
+    grid = DiskGrid.build(model.shaft_layout.axis_B, radius, propeller.params.hubR, rings=rings, sectors=sectors)
+    if weighting not in ('legacy', 'area', 'radial'):
+        raise ValueError('unknown disk load weighting')
     output = []
     history = []
     memory = None
@@ -75,10 +78,13 @@ def evaluate_prescribed(
             states = tuple(item.candidate for item in directions)
             # Advance the outgoing candidate over the next interval; use the model dt at the final sample.
             dt = times[k + 1] - time if k + 1 < times.size else model.clock.dt_s
+            target = load_targets(grid, wetting, weighting)
             loads = evaluate(
                 propeller, curve, speed, [state.reference_rpm or 0.0 for state in states],
                 [item.regime for item in directions], hub_h[2], dt, gravity_mps2=model.dry_body.gravity_mps2,
                 strategy=strategy, previous_weight=memory, memory_scale=memory_scale, coupled=coupled,
+                load_target=target, directional_memory=directional_memory,
+                direction=[state.direction for state in states],
                 background_clearance_m=hub_h[0], ventilation=ventilation, disk_wet_fraction=wetting.wet_fraction,
             )
             memory = loads.next_weight

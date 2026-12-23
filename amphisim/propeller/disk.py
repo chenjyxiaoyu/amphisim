@@ -1,6 +1,6 @@
 """Equal-area disk quadrature, rigid point motion and still-water wet geometry."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -15,6 +15,22 @@ class DiskGrid:
     radius_m: float
     rings: int = 4
     sectors: int = 12
+
+    load_weights: np.ndarray = field(init=False, repr=False)
+
+    def __post_init__(self):
+        s = np.linalg.norm(self.offset_B, axis=-1) / self.radius_m
+        weights = np.stack((s, s**2), axis=-1)
+        total = weights.sum(axis=1, keepdims=True)
+        if np.any(total <= 0) or not np.isfinite(total).all():
+            raise ValueError("degenerate radial load weights")
+        object.__setattr__(self, "load_weights", constant_array(weights / total))
+
+    def radial_weights(self, wetting):
+        fractions = wetting.point_fraction
+        if fractions.shape != self.load_weights.shape[:2]:
+            raise ValueError("disk wetting shape does not match grid")
+        return np.clip(np.einsum("rp,rpc->rc", fractions, self.load_weights), 0, 1)
 
     @classmethod
     def build(cls, axes_B: ArrayLike, radius_m: float, hub_ratio: float = 0.15,
@@ -78,6 +94,16 @@ def still_water_wetting(grid: DiskGrid, R_WB: ArrayLike, hub_clearance_m: ArrayL
     tolerance = 8 * np.finfo(float).eps * grid.radius_m
     return DiskWetting(soft, soft.mean(axis=1), hard, lo, hi, points.min(axis=1), points.max(axis=1),
                        (lo <= tolerance) & (hi >= -tolerance), h < 0, points < 0)
+
+
+def load_targets(grid, wetting, weighting):
+    if weighting == "legacy":
+        return None
+    if weighting == "area":
+        return np.repeat(wetting.wet_fraction[:, None], 2, axis=1)
+    if weighting == "radial":
+        return grid.radial_weights(wetting)
+    raise ValueError("unknown disk load weighting")
 
 
 def sampled_wetting(point_clearance, hub_clearance, band):

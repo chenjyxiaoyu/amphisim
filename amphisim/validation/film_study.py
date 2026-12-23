@@ -6,6 +6,8 @@ from dataclasses import replace
 import numpy as np
 
 from amphisim.propeller import near_water, blade_film
+from amphisim.propeller.entry import VentilationParams
+from amphisim.propeller.transition import evaluate
 from amphisim.simulation.build import prepare_scenario
 from amphisim.validation.load_matrix import exposure, trajectory
 from amphisim.validation.paired_trials import write
@@ -48,10 +50,21 @@ def run(inputs, directory, output):
         params = water.blade if film_on else replace(water.blade,thickness_m=0.)
         memory = wet[0].copy()
         films = []
+        film_wetness = []
+        release = np.clip(h / band, 0, 1) * (1 - weights[:,:,1])
         for k,dt in enumerate(np.diff(t,append=t[-1]+model.clock.dt_s)):
             film = blade_film.evaluate(params,memory,wet[k],rpm[k]*np.pi/30,h[k],weights[k,:,1],
                 air.Q_Nm[k],near.torque_increment_Nm[k],radius=radius,band=band,
                 density=prop.water_density_kg_m3,dt_s=dt)
+            film_wetness.append(memory.copy())
+            maximum_mass = 2 * params.area_ratio * np.pi * radius**2 * prop.water_density_kg_m3 * params.thickness_m
+            assert np.all((film.mass_kg >= 0) & (film.mass_kg <= maximum_mass + 1e-15))
+            expected_J = release[k] * film.mass_kg * (.7*radius)**2 if params.inertia else 0.
+            np.testing.assert_allclose(film.inertia_kg_m2, expected_J, atol=1e-16)
+            raw_film_Q = (params.torque_gain*(params.thickness_m/.0001)*memory*release[k]*air.Q_Nm[k]
+                          if params.torque else np.zeros_like(memory))
+            expected_Q = np.maximum(0.,raw_film_Q - np.maximum(0.,near.torque_increment_Nm[k]))
+            np.testing.assert_allclose(film.torque_Nm, expected_Q, atol=1e-16)
             films.append(film)
             memory = film.next_wetness
         T = a["edge_T_N"]+near.thrust_increment_N
@@ -62,7 +75,10 @@ def run(inputs, directory, output):
         retained = values[label]["mass"] > 0
         film_active = (values[label]["J"] > 0) | (np.array([f.torque_Nm for f in films]) != 0)
         np.savez(output/(label+".npz"),t=t,near_active=near.applicable,near_outside=outside,
-                 film_active=film_active,film_retained=retained,**values[label])
+                 film_active=film_active,film_retained=retained,release=release,
+                 film_wetness=film_wetness,film_torque=np.array([f.torque_Nm for f in films]),
+                 base_T=a["edge_T_N"],base_Q=a["edge_Q_Nm"],
+                 near_T=near.thrust_increment_N,near_Q=near.torque_increment_Nm,**values[label])
         report["cases"][label] = dict(
             near=exposure(t,design["ids"],T,Q,near.applicable,outside),
             film=exposure(t,design["ids"],T,Q,film_active,None))
@@ -74,8 +90,81 @@ def run(inputs, directory, output):
         np.testing.assert_allclose(base+n+f+interaction,values["both"][key],atol=1e-14)
         deltas.update({key+"_near":n,key+"_film":f,key+"_interaction":interaction})
     np.savez(output/"increments.npz",t=t,**deltas)
+    report["sensitivity"] = sensitivity(model,spectrum,output)
+    report["risk_scope"] = dict(cavitation="diagnostic by default",
+                                ventilation="not applicable to this exit-law decomposition")
     report["peak_abs"] = {k:abs(v).max() for k,v in deltas.items()}
     write(output/"film.json",report)
+
+
+
+def sensitivity(model,spectrum,output):
+    from amphisim.core.types import BodyState
+    from amphisim.simulation.prescribed import evaluate_prescribed
+
+    prop,water=model.propeller_map,spectrum.wet_step.water
+    radius,band=prop.params.D/2,prop.params.band_m
+    dy=np.array([-.18,.18,.012,-.012,.05])
+    t=np.linspace(0,2,1001)
+    h=np.interp(t,np.linspace(0,2,len(dy)),dy)
+    tilt=.23
+    bodies=[BodyState([0,0,z-model.geometry.hub_arm_B[0,2]],[0,0,dz],
+                      [np.cos(tilt/2),np.sin(tilt/2),0,0],[0]*3) for z,dz in zip(h,np.gradient(h,t))]
+    rpm=np.full((len(t),4),119.88777823023764)
+    points,events=evaluate_prescribed(model,model.wet_step.curve,t,bodies,rpm,weighting="radial")
+    clearance=np.array([p.hub_clearance_m[2] for p in points])
+    wet=np.array([p.disk_wetting.wet_fraction for p in points])
+    weights=np.array([p.loads.used for p in points])
+    baseline=np.stack([np.array([getattr(p.loads,k) for p in points]) for k in ("T_N","Q_Nm")],axis=-1)
+    air=prop.lookup(rpm,"air")
+    variants={key: (thickness,drain,gain,narrow) for key,thickness,drain,gain,narrow in
+              (("base",1,1,1,False),("off",0,1,0,False),("near_only",0,1,1,False),("film_only",1,1,0,False),
+               ("thin",.5,1,1,False),("thick",2,1,1,False),("fast",1,.5,1,False),("slow",1,2,1,False),
+               ("half_gain",1,1,.5,False),("narrow",1,1,1,True))}
+    summary, traces = {}, {}
+    for key,(thickness,drain,gain,narrow) in variants.items():
+        table=water.near
+        if table is not None:
+            selection=slice(1,None) if narrow else slice(None)
+            table=replace(table,height_ratio=table.height_ratio[selection],gains=table.gains[:,selection]*gain)
+        near=near_water.evaluate(table if gain else None,background_clearance_m=clearance,
+            radius_m=radius,air_thrust_N=air.T_N,air_torque_Nm=air.Q_Nm,wet_fraction=wet,
+            thrust_water_weight=weights[...,0],torque_water_weight=weights[...,1],up_cosine=np.cos(tilt))
+        params=replace(water.blade,thickness_m=water.blade.thickness_m*thickness,drain_s=water.blade.drain_s*drain)
+        memory=wet[0]
+        records=[]
+        for i in range(len(t)):
+            f=blade_film.evaluate(params,memory,wet[i],rpm[i]*np.pi/30,clearance[i],weights[i,:,1],air.Q_Nm[i],
+                                  near.torque_increment_Nm[i],radius=radius,band=band,density=prop.water_density_kg_m3,
+                                  dt_s=t[1]-t[0])
+            records.append(f)
+            memory=f.next_wetness
+        q=np.array([r.torque_Nm for r in records])
+        mass=np.array([r.mass_kg for r in records])
+        inertia=np.array([r.inertia_kg_m2 for r in records])
+        total=baseline+np.stack((near.thrust_increment_N,near.torque_increment_Nm+q),axis=-1)
+        traces[key]=total
+        np.savez_compressed(output/f"inclined-{key}.npz",t=t,T=total[...,0],Q=total[...,1],mass=mass,J=inertia,
+                            film_Q=q,near_T=near.thrust_increment_N,near_Q=near.torque_increment_Nm)
+        summary[key]=dict(peak=abs(total).max(axis=0),impulse=np.trapz(total,t,axis=0),
+                          correction_domain=exposure(t,model.geometry.rotor_ids,near.thrust_increment_N,
+                              near.torque_increment_Nm,near.applicable,near.height_clipped|near.loading_clipped))
+    interaction=traces["base"]-traces["near_only"]-traces["film_only"]+traces["off"]
+    np.savez_compressed(output/"inclined-interaction.npz",t=t,delta=interaction)
+    # Deliberately high speed to exercise risk and the optional entry corrections.
+    configs={name:VentilationParams(101325.,2339.,1.,vent,cav) for name,vent,cav in
+             (("off","off",False),("vent","typical",False),("cav","off",True),("both","typical",True))}
+    entry={}
+    diagnostic=None
+    for name,params in configs.items():
+        loads=evaluate(prop,model.wet_step.curve,[12000.,20000.,28000.],[0.]*3,["entering"]*3,
+                       [-.002,-.005,-.015],.001,ventilation=params)
+        entry[name]=np.stack((loads.T_N,loads.Q_Nm),axis=-1)
+        diagnostic=loads.cavitation
+    return dict(cases=summary,events=len(events),interaction_peak=abs(interaction).max(axis=0),
+                entry_risk_sigma=diagnostic.sigma,entry_valid=diagnostic.valid,
+                entry_vent_increment=entry["vent"]-entry["off"],entry_cav_increment=entry["cav"]-entry["off"],
+                entry_interaction=entry["both"]-entry["vent"]-entry["cav"]+entry["off"])
 
 
 if __name__ == "__main__":

@@ -1,7 +1,9 @@
 """Bind scenario capabilities and prepare immutable inputs before running."""
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
+
+from amphisim.propeller.transition import DirectionalMemory
 from functools import partial
 from hashlib import sha256
 import json
@@ -282,10 +284,10 @@ class PreparedModel:
         return result
 
 
-def prepare_scenario(resources, scenario_id, cli_options, overrides, *, plant_trial=None) -> PreparedModel:
+def prepare_scenario(resources, scenario_id, cli_options, overrides, *, plant_trial=None, **options) -> PreparedModel:
     """Resolve and bind a named scenario against the same resource snapshot."""
     config = ScenarioResolver(resources).resolve(scenario_id, cli_options, overrides)
-    return prepare(config, resources, plant_trial=plant_trial)
+    return prepare(config, resources, plant_trial=plant_trial, **options)
 
 
 def prepare(
@@ -294,6 +296,11 @@ def prepare(
     experiment_name: str | None = None,
     fixed_duty: bool = False,
     plant_trial: dict | None = None,
+    plant_interpolation: str | None = None,
+    controller_interpolation: str | None = None,
+    disk_weighting: str = "legacy",
+    disk_resolution: tuple[int, int] = (4, 12),
+    directional_memory: DirectionalMemory | None = None,
 ) -> PreparedModel:
     """Bind stateless implementations to constants. Each run owns its mutable state."""
     if resources == "" or Path(resources).resolve() != config.resource_root:
@@ -363,6 +370,11 @@ def prepare(
             )
         except ValueError as error:
             raise ValueError(f"scenario {scenario_id!r}: {error}") from error
+    loaded_plant_map = propeller_map
+    if controller_interpolation is not None:
+        if propeller_map is None:
+            raise ValueError("controller interpolation requires a static table")
+        propeller_map = replace(propeller_map, table=replace(propeller_map.table, interpolation=controller_interpolation))
     air_trim = ("trim", "air_symmetric")
     if air_trim in required and registry[air_trim] is trim_air and propeller_map is None:
         raise ValueError(f"scenario {scenario_id!r}: air trim requires a prepared reversible static propeller map")
@@ -432,7 +444,8 @@ def prepare(
             priority = partial(registry[("control_mode", mode)], law)
             allocator = registry[("allocation", "bus_checked")](geometry, shaft_layout)
             priority_command = PriorityCommandMap(table.rpm_grid, table.thrust_N, table.torque_Nm,
-                                                 electrical, allocator, attitude["speed_feedback"], scenario["crossing"] == "hover")
+                                                 electrical, allocator, attitude["speed_feedback"], scenario["crossing"] == "hover",
+                                                 table.coordinate, table.speed)
     if wet or pid is not None or priority is not None:
         trajectory = scenario["reference"]
         ref_kind = dict(required)["reference_mode"]
@@ -453,12 +466,17 @@ def prepare(
                 delta = (distance * cos(angle), distance * sin(angle))
             reference = factory(*endpoints, xy, delta, ref_kind == "step")
     controller_map = propeller_map
+    propeller_map = loaded_plant_map
     nominal = parameters(controller_map, powertrain)
     trial_record = None
     if plant_trial is not None:
         propeller_map, powertrain, table_source, trial_record = apply_trial(
-            plant_trial, controller_map, powertrain, table_source)
+            plant_trial, propeller_map, powertrain, table_source)
         trial_record["id"] = f"{scenario_id}.{trial_record['factor']}.{float(trial_record['multiplier']).hex()}"
+    if plant_interpolation is not None:
+        if propeller_map is None:
+            raise ValueError("plant interpolation requires a static table")
+        propeller_map = replace(propeller_map, table=replace(propeller_map.table, interpolation=plant_interpolation))
     if fixed_duty or pid is not None or priority is not None:
         lookup = registry[static_capability]
         if lookup is PropellerMap.lookup:
@@ -496,6 +514,13 @@ def prepare(
     }
     if table_source is not None:
         sources["static_table"] = table_source
+    if disk_weighting not in ("legacy", "area", "radial"):
+        raise ValueError("unknown disk load weighting")
+    if disk_weighting != "legacy" or disk_resolution != (4, 12) or directional_memory is not None:
+        if not wet:
+            raise ValueError("disk load options require a wet runtime")
+        sources["disk_loads"] = {"weighting": disk_weighting, "resolution": disk_resolution,
+                                 "memory": None if directional_memory is None else asdict(directional_memory)}
     still = None
     digest = None
     heave = scenario["motion_mode"] == "heave"
@@ -532,9 +557,10 @@ def prepare(
                         hull["added_mass_coefficient"] * scenario["added_mass_scale"],
                         hull["film_coefficient"], env["water_density_kg_m3"], env["air_density_kg_m3"]),
             curve,
-            DiskGrid.build(shaft_layout.axis_B, propeller_map.params.D / 2, propeller_map.params.hubR),
+            DiskGrid.build(shaft_layout.axis_B, propeller_map.params.D / 2, propeller_map.params.hubR,
+                           rings=disk_resolution[0], sectors=disk_resolution[1]),
             transition["depth_law"], ventilation, scenario["hull_film_model"] == "empirical",
-            water, sample if water is None else wave_evaluation,
+            water, sample if water is None else wave_evaluation, disk_weighting, directional_memory,
         )
         if still.water is not None and heave:
             raise ValueError("representative heave requires the symmetric static-water model")
@@ -551,7 +577,9 @@ def prepare(
                     inputs["near_water"] = [near.height_ratio.tolist(), near.disk_loading.tolist(), near.gains.tolist()]
             if priority is not None or sensor is not None:
                 inputs["control_runtime"] = "priority_control_v1"
-            if plant != nominal:
+            if "disk_loads" in sources:
+                inputs["disk_loads"] = sources["disk_loads"]
+            if plant != nominal or controller_interpolation is not None or plant_interpolation is not None:
                 inputs.update(controller=nominal, plant=sources["propulsion_sides"]["plant"])
             digest = sha256(json.dumps(inputs, sort_keys=True, allow_nan=False).encode()).hexdigest()
     return PreparedModel(
@@ -572,7 +600,8 @@ def prepare(
         partial(pulse_term, start_s=scenario["pulse_start_s"], duration_s=scenario["pulse_duration_s"],
                 moment_xy_B=(scenario["pulse_roll_Nm"], scenario["pulse_pitch_Nm"])),
         still, heave, -expm1(-clock.dt_s / scenario["control"]["wet_detection_tau_s"]) if wet or sensor is not None else 0.0, digest, priority, priority_command, sensor,
-        mode == "attitude_priority" and sensor is None and scenario["crossing"] == "exit",
+        mode == "attitude_priority" and sensor is None and scenario["crossing"] == "exit"
+        and disk_weighting == "legacy" and directional_memory is None,
         json.dumps(sources, allow_nan=False), controller_map,
     )
 

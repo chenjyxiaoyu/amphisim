@@ -68,6 +68,8 @@ def summarize_rule(t, rotor_ids, thrust, torque, events, *, outside=None, active
             "unknown_s": float(dt[on & ~verified].sum()),
             "outside_s": float(dt[exceeded].sum()) if status == "known" else None,
             "outside_load_fraction": fractions,
+            "known_abs_load_integral": {name: float(np.nansum(value[load_valid]))
+                                        for name, value in integrals.items()},
             "events": [],
         }
 
@@ -138,3 +140,38 @@ def assess_domains(history, resolved):
         "measured_air_rpm": summarize(None, reason="no_same_propeller_measurements"),
         "measured_water_rpm": summarize(None, reason="no_same_propeller_measurements"),
     }
+
+
+def static_contribution_domains(t, rotor_ids, rpm, pure_loads, weights, rpm_bounds):
+    """Assess requests and each medium's adopted T/Q contributions independently.
+
+    Inputs use axes sample, rotor, medium, quantity for loads and bounds broadcast
+    to sample, rotor, medium, quantity, endpoint. NaN carries unknown evidence.
+    """
+    rpm = np.asarray(rpm, dtype=float)
+    weights = np.asarray(weights, dtype=float)
+    loads = np.asarray(pure_loads, dtype=float)
+    bounds = np.broadcast_to(rpm_bounds, (*loads.shape, 2))
+    clock = np.asarray(t, dtype=float)
+    if (rpm.shape != (len(clock), len(rotor_ids)) or weights.shape != (*rpm.shape, 2)
+        or loads.shape != (*rpm.shape, 2, 2) or not np.isfinite(clock).all() or np.any(np.diff(clock) <= 0)):
+        raise ValueError("invalid static domain sample axes")
+    output = {}
+    for medium, name in enumerate(("air", "water")):
+        for channel, quantity in enumerate(("T", "Q")):
+            factor = weights[..., channel] if medium else 1-weights[..., channel]
+            requested = abs(rpm)
+            lo, hi = np.moveaxis(bounds[..., medium, channel, :], -1, 0)
+            adopted = np.clip(requested, lo, hi)
+            known = np.isfinite(requested) & np.isfinite(adopted) & (lo <= hi)
+            outside = known & (requested != adopted)
+            contribution = factor * loads[..., medium, channel]
+            active = (factor > 0) | ~np.isfinite(factor)
+            output[name + "_" + quantity] = dict(
+                requested_rpm=requested, adopted_rpm=np.where(known, adopted, np.nan),
+                requests=summarize_rule(clock, rotor_ids, contribution, contribution, (),
+                                        known=known, outside=outside),
+                effective=summarize_rule(clock, rotor_ids, contribution, contribution, (), active=active,
+                                         known=known & np.isfinite(contribution), outside=outside),
+            )
+    return output

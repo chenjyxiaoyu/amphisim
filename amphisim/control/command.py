@@ -93,6 +93,9 @@ class PriorityCommandMap:
     speed_feedback: float
     loaded_feedforward: bool
 
+    coordinate: Callable = lambda value: value
+    speed_from_coordinate: Callable = lambda value: value
+
     def compute(self, demand, speed, weights):
         electrical = self.electrical
         rpm_grid = self.rpm_grid
@@ -107,14 +110,15 @@ class PriorityCommandMap:
         actual_rpm = speed * (60 / tau)
         def interpolate(values, x, rows):
             return np.array([np.interp(value, nodes, row) for value, nodes, row in zip(values, x, rows, strict=True)])
-        grid = np.broadcast_to(rpm_grid, thrust.shape)
-        actual_thrust = interpolate(actual_rpm, grid, thrust)
-        actual_torque = interpolate(actual_rpm, grid, torque)
+        grid = np.broadcast_to(self.coordinate(rpm_grid), thrust.shape)
+        actual_thrust = interpolate(self.coordinate(actual_rpm), grid, thrust)
+        actual_torque = interpolate(self.coordinate(actual_rpm), grid, torque)
         yaw_slope = np.divide(actual_torque, actual_thrust, out=torque[:, -1] / thrust[:, -1], where=actual_thrust >= 1e-6)
 
         def candidate(target):
-            rpm = interpolate(target, thrust, grid)
-            q = interpolate(rpm, grid, torque)
+            coordinate = interpolate(target, thrust, grid)
+            rpm = self.speed_from_coordinate(coordinate)
+            q = interpolate(coordinate, grid, torque)
             current = np.where(target > 0, q / k + electrical.idle_current, 0.)
             voltage = (k * rpm * (tau / 60) + resistance * current) / gain
             discriminant = voc**2 - 4 * rb * float(voltage @ current)

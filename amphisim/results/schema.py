@@ -143,6 +143,9 @@ AUXILIARY_FIELDS = MappingProxyType({
     "command_rpm": Field("rpm", "nominal controller shaft speed on update", (4,)),
     "target_thrust_N": Field("N", "adopted controller target thrust on update", (4,)),
     "target_thrust_clipped": Field("1", "target constrained to inverse curve domain on update", (4,), "bool"),
+    "esc_loss_W": Field("W", "effective ESC power loss", (4,)),
+    "shaft_stop_Nm": Field("N·m", "unilateral zero-speed reaction", (4,)),
+    "shaft_drive_Nm": Field("N·m", "applied motor torque", (4,)),
     "effective_duty": Field("1", "shared bus effective ESC duty", (4,)),
     "current_limited": Field("1", "shared bus winding current clamp", (4,), "bool"),
 })

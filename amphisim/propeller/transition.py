@@ -122,13 +122,44 @@ class TransitionLoads:
     ventilation: np.ndarray | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class DirectionalMemory:
+    entering: tuple[float, float]
+    exiting: tuple[float, float]
+    dry_ceiling: bool = False
+
+    def __post_init__(self):
+        for scales in (self.entering, self.exiting):
+            if np.shape(scales) != (2,) or not np.isfinite(scales).all() or min(scales) < 0:
+                raise ValueError("directional memory needs two nonnegative scales per direction")
+
+    def evaluate(self, target, previous, direction, clearance, radius, gravity, dt):
+        if previous is None:
+            return target.copy(), target.copy()
+        previous = np.asarray(previous)
+        if previous.shape != target.shape or not np.isfinite(previous).all() or np.any((previous < 0) | (previous > 1)):
+            raise ValueError("invalid committed directional memory")
+        direction = np.broadcast_to(direction, target.shape[:-1])
+        scales = np.where((direction == "entering")[..., None], self.entering,
+                          np.where((direction == "exiting")[..., None], self.exiting, 0.0))
+        tau = scales * np.sqrt(radius / gravity)
+        used = np.where(tau > 0, previous, target)
+        if self.dry_ceiling:
+            ceiling = np.clip(2 * (1 - np.maximum(clearance, 0) / radius), 0, 1)
+            used = np.where(tau > 0, np.minimum(used, ceiling[..., None]), used)
+        exponent = np.divide(-dt, tau, out=np.full_like(tau, -np.inf), where=tau > 0)
+        candidate = used + (target - used) * -np.expm1(exponent)
+        return used, candidate
+
+
 def evaluate(
     propeller: "PropellerMap", curve: ExitCurve, rpm, reference_rpm, regime,
     clearance_m, dt_s: float, *, gravity_mps2: float = 9.80665,
     strategy: str = "edge", previous_weight=None, memory_scale: float = 0.0, coupled: bool = False,
     background_clearance_m=None, vortex_reference_m=0.0,
     ventilation: VentilationParams | None = None,
-    disk_wet_fraction=None, air_load=None,
+    disk_wet_fraction=None, air_load=None, load_target=None,
+    directional_memory: DirectionalMemory | None = None, direction=None,
 ) -> TransitionLoads:
     """Evaluate hub loads at actual rpm; return memory separately for the next step."""
     rpm, h, ref, state = np.broadcast_arrays(np.asarray(rpm, dtype=float), np.asarray(clearance_m, dtype=float),
@@ -166,7 +197,19 @@ def evaluate(
         scalar = np.where(state == "undecided", disk, scalar)
     target = np.where((state == "exiting")[..., None], exit_weight, scalar[..., None])
     target = np.broadcast_to(target, (*rpm.shape, 2)).copy()
-    if not coupled or memory_scale == 0 or previous_weight is None:
+    if load_target is not None:
+        target = np.asarray(load_target, dtype=float)
+        if target.shape != (*rpm.shape, 2) or not np.isfinite(target).all() or np.any((target < 0) | (target > 1)):
+            raise ValueError("invalid disk load target")
+        # Complete disk blending replaces both legacy transition targets.
+        beta = None
+        outside = np.zeros_like(rpm, dtype=bool)
+        entry_outside = np.zeros_like(rpm, dtype=bool)
+    if directional_memory is not None:
+        used, next_weight = directional_memory.evaluate(
+            target, previous_weight, state if direction is None else direction, h, radius, gravity_mps2, dt_s,
+        )
+    elif not coupled or memory_scale == 0 or previous_weight is None:
         used = target.copy()
         next_weight = target.copy()
     else:
