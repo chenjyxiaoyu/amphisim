@@ -1,5 +1,6 @@
 """Assemble wave-driven samples and their next committed medium state."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 import json
 
@@ -22,6 +23,9 @@ from amphisim.simulation.state import MediumState
 @dataclass(frozen=True, slots=True)
 class WaterModels:
     surface: StillWater | LinearWaves
+    background_sample: Callable[[np.ndarray, float], SurfaceSample]
+    disk_stop: int
+    rate_indices: np.ndarray
     wake: str
     grid: WakeGrid | None
     coupled: bool
@@ -96,14 +100,11 @@ def sample(model, state, points, rpm, time_s, advance):
     disk_points = points.hub_W[:, None, :] + binding.grid.offset_B @ rotation.T
     xyz = np.concatenate((points.hub_W, disk_points.reshape(-1, 3),
                           body.position_W[None, :], points.centers_W))
-    end_disk = 4 + disk_points.shape[0] * disk_points.shape[1]
+    end_disk = water.disk_stop
     centers = points.hub_W[:, :2]
     velocities = points.hub_velocity_W[:, :2]
     # Width uses background geometry only. The background batch is reused below.
-    if isinstance(water.surface, LinearWaves):
-        background = water.surface.sample(xyz, time_s, geometry_only=slice(4, end_disk))
-    else:
-        background = water.surface.sample(xyz, time_s)
+    background = water.background_sample(xyz, time_s)
     h0 = points.hub_W[:, 2] - background.eta_m[:4]
     h0_rate = (points.hub_velocity_W[:, 2] - background.eta_rate_mps[:4]
                - (background.slope[:4] * velocities).sum(axis=1))
@@ -134,7 +135,7 @@ def sample(model, state, points, rpm, time_s, advance):
     else:
         disk = sampled_wetting(disk_h, h, band)
     center_velocities = np.concatenate((points.hub_velocity_W, body.velocity_W[None, :], points.section_velocity_W))
-    idx = np.concatenate((np.arange(4), np.arange(end_disk, len(xyz))))
+    idx = water.rate_indices
     rate_surface = layers.background if water.background_rate else layers.local
     clearance_rate = (center_velocities[:, 2] - rate_surface.eta_rate_mps[idx]
                       - (rate_surface.slope[idx] * center_velocities[:, :2]).sum(axis=1))

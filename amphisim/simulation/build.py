@@ -549,7 +549,9 @@ def prepare(
         )
         sources["exit_curve_source"].update(exit_source)
         sources["near_water_source"].update(near_source)
-        water = _water_models(snapshot, config.resource_root, displacement, geometry, propeller_map, near)
+        disk_grid = DiskGrid.build(shaft_layout.axis_B, propeller_map.params.D / 2, propeller_map.params.hubR,
+                                   rings=disk_resolution[0], sectors=disk_resolution[1])
+        water = _water_models(snapshot, config.resource_root, displacement, geometry, propeller_map, near, disk_grid)
         still = StillWaterBindings(
             CentralHull(hull["displacement_m3"], hull["central_height_m"] / 2,
                         hull["water_drag_area_m2"] * scenario["hydro_drag_scale"],
@@ -557,8 +559,7 @@ def prepare(
                         hull["added_mass_coefficient"] * scenario["added_mass_scale"],
                         hull["film_coefficient"], env["water_density_kg_m3"], env["air_density_kg_m3"]),
             curve,
-            DiskGrid.build(shaft_layout.axis_B, propeller_map.params.D / 2, propeller_map.params.hubR,
-                           rings=disk_resolution[0], sectors=disk_resolution[1]),
+            disk_grid,
             transition["depth_law"], ventilation, scenario["hull_film_model"] == "empirical",
             water, sample if water is None else wave_evaluation, disk_weighting, directional_memory,
         )
@@ -606,7 +607,7 @@ def prepare(
     )
 
 
-def _water_models(snapshot, root, displacement, geometry, prop, near):
+def _water_models(snapshot, root, displacement, geometry, prop, near, disk_grid):
     scenario, env, models = (snapshot[key] for key in ("scenario", "environment", "effective_models"))
     settings = env["water_surface"]
     mode, wake = settings["mode"], scenario["wake_model"]
@@ -656,6 +657,13 @@ def _water_models(snapshot, root, displacement, geometry, prop, near):
     blades = {2: .60, 3: .74, 4: .83}
     if coupled and wake != "off" and prop.params.B not in blades:
         raise ValueError("vortex coupling requires a calibration for the configured blade count")
-    return WaterModels(surface, wake, grid, coupled, scenario["rotor_memory_scale"], blades.get(prop.params.B, 0.),
+    hub_count, disk_count = disk_grid.offset_B.shape[:2]
+    disk_stop = hub_count * (1 + disk_count)
+    batch_size = disk_stop + 1 + len(geometry.section_ids)
+    indices = np.r_[0:hub_count, disk_stop:batch_size]
+    indices.setflags(write=False)
+    background_sample = (surface.sample if mode == "still" else
+                         partial(surface.sample, geometry_only=slice(hub_count, disk_stop)))
+    return WaterModels(surface, background_sample, disk_stop, indices, wake, grid, coupled, scenario["rotor_memory_scale"], blades.get(prop.params.B, 0.),
                        distributed, sectional, retained, film, near, json.dumps(provenance, allow_nan=False), models["water_rate"] == "background",
                        scenario.get("rotor_vortex", True))
