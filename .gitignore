@@ -1,3 +1,15 @@
 __pycache__/
 *.py[cod]
 /runs/
+
+# Local tests and validation tools
+tests/
+test/
+/fixtures/
+/amphisim/validation/
+test_*.py
+*_test.py
+conftest.py
+.pytest_cache/
+.coverage*
+htmlcov/
