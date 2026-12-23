@@ -3,7 +3,10 @@
 import argparse
 from pathlib import Path
 
+import numpy as np
+
 from amphisim.configuration.resolve import ScenarioResolver
+from amphisim.propeller.static_map import blended_inverse
 from amphisim.results.reader import open_archive
 from amphisim.results.six_dof import json_ready
 from amphisim.simulation.build import prepare
@@ -62,7 +65,24 @@ def run(freeze_path, performance, output):
     model = prepare(config, inputs)
     if json_ready(model.manifest()) != spec["model"]:
         raise ValueError("energy audit assembled a different model")
-    audit = audit_energy(open_archive(candidate).history, model.powertrain)
+    rpm = np.array([2550., 5550., 9050., 12050.])
+    air = model.propeller_map.lookup(rpm, "air")
+    water = model.propeller_map.lookup(rpm, "water")
+    weights = np.array([[0., 0.], [.25, .75], [.75, .25], [1., 1.]])
+    thrust = air.T_N + weights[:, 0] * (water.T_N - air.T_N)
+    torque = air.Q_Nm + weights[:, 1] * (water.Q_Nm - air.Q_Nm)
+    inverse_rpm, inverse_torque = blended_inverse(model.controller_map.table, thrust, weights)
+    np.testing.assert_allclose(inverse_rpm, rpm, atol=1e-9, rtol=0)
+    np.testing.assert_allclose(inverse_torque, torque, atol=1e-12, rtol=0)
+    archive = open_archive(candidate)
+    write(output / "lookup-and-domains.json", json_ready({
+        "table_sha256": model.propeller_map.source_sha256,
+        "interpolation": model.propeller_map.table.interpolation,
+        "rpm": rpm, "weights_T_Q": weights, "thrust_N": thrust, "torque_Nm": torque,
+        "inverse_rpm": inverse_rpm, "inverse_torque_Nm": inverse_torque,
+        "domains": archive.assessment["domains"],
+    }))
+    audit = audit_energy(archive.history, model.powertrain)
     ledger = {name: audit[name] for name in ("status", "intervals", "channels")}
     write(output / "energy.json", json_ready(ledger))
     if audit["status"] != "passed":
