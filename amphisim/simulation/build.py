@@ -16,7 +16,7 @@ from amphisim.backends.numpy_backend import solve
 from amphisim.calibration.build_tables import (
     load_exit_calibration, load_near_water_calibration, load_reference_calibration, load_rebuilt,
 )
-from amphisim.configuration import ResolvedConfig
+from amphisim.configuration import ResolvedConfig, ScenarioResolver
 from amphisim.control.allocation import PriorityAllocation, x_pid_mixer
 from amphisim.control.command import AirCommand, AirCommandMap, PriorityCommandMap, hold_duty
 from amphisim.control.attitude_priority import AttitudePriority
@@ -280,6 +280,12 @@ class PreparedModel:
         if self.sensor is not None:
             result["observations"]["sensor_timing"] = self.sensor.settings(self.clock.dt_s)
         return result
+
+
+def prepare_scenario(resources, scenario_id, cli_options, overrides) -> PreparedModel:
+    """Resolve and bind a named scenario against the same resource snapshot."""
+    config = ScenarioResolver(resources).resolve(scenario_id, cli_options, overrides)
+    return prepare(config, resources)
 
 
 def prepare(

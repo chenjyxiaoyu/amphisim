@@ -14,7 +14,7 @@ def plot_comparison(histories, ids, path):
     axes = figure.subplots(5, sharex=False)
     for h in histories:
         t = h["t"]
-        label = f"{1000*t[1]:g} ms"
+        label = f"{1000*(t[1]-t[0]):g} ms"
         for axis, (key, unit) in zip(axes, (
             ("height_background_m", "Background (mm)"), ("height_background_m", "Grazing (mm)"),
             ("height_local_m", "Local (mm)"), ("T", "Thrust (N)"), ("Q", "Torque (N m)"))):

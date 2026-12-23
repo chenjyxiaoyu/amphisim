@@ -10,11 +10,10 @@ from time import perf_counter
 
 import numpy as np
 
-from amphisim.configuration import ScenarioResolver
 from amphisim.environment.wake_grid import WakeGrid
 from amphisim.propeller.disk import DiskGrid
 from amphisim.results.six_dof import json_ready
-from amphisim.simulation.build import prepare
+from amphisim.simulation.build import prepare_scenario
 from amphisim.simulation.run import simulate
 
 
@@ -120,9 +119,8 @@ def compare(coarse, fine):
 
 
 def prepare_case(inputs, dt, wake, grid_scale=1, disk_scale=1):
-    config = ScenarioResolver(inputs).resolve("spectrum_coupled_exit", {"dt":dt},
+    model = prepare_scenario(inputs, "spectrum_coupled_exit", {"dt":dt},
         {"timing":{"control_period_s":.002}, "model_versions":{"wake_period_s":wake}})
-    model = prepare(config, inputs)
     wet = model.wet_step
     water = wet.water
     prop = model.propeller_map.params

@@ -9,10 +9,9 @@ import subprocess
 
 import numpy as np
 
-from amphisim.configuration import ScenarioResolver
 from amphisim.results.reader import open_archive
 from amphisim.results.six_dof import json_ready
-from amphisim.simulation.build import prepare
+from amphisim.simulation.build import prepare_scenario
 from amphisim.validation.benchmarks import _digest, _freeze_inputs, _run_case, _write
 
 SPECTRUM = "spectrum_coupled_exit"
@@ -45,8 +44,8 @@ def provenance(root):
 
 
 def audit(inputs, historical, digests):
-    model = prepare(ScenarioResolver(inputs).resolve(SPECTRUM, {}, {
-        "recording": {"level": "full", "plots": False}}), inputs)
+    model = prepare_scenario(inputs, SPECTRUM, {}, {
+        "recording": {"level": "full", "plots": False}})
     manifest = model.manifest()
     expected = json_ready({
         "scenario_id": SPECTRUM, "status": "complete", "recording_level": "full",
@@ -75,8 +74,8 @@ def audit(inputs, historical, digests):
             if not np.array_equal(clock, np.arange(10001)*.001):
                 changes[name + "_clock"] = "expected 10001 samples spaced 1 ms from t=0"
         for key, digest in digests.items():
-            path = historical / "inputs" / key
-            if not path.is_file() or _digest(path) != digest:
+            input_path = historical / "inputs" / key
+            if not input_path.is_file() or _digest(input_path) != digest:
                 changes["inputs." + key] = "missing or different historical input"
     except (OSError, KeyError, ValueError) as error:
         changes = {"archive": str(error)}

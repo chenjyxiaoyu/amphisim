@@ -42,7 +42,7 @@ def event_windows(histories, ids, group, sequences):
     return rows
 
 
-def rotor_results(histories, reports, ids):
+def rotor_results(histories, reports, ids, sampling):
     results = []
     events = [event_rows(report["metrics"]) for report in reports]
     lo, hi = COMMON
@@ -56,14 +56,33 @@ def rotor_results(histories, reports, ids):
                           if (r, s) == (rotor, surface)} for side in events]
             rows = event_windows(histories, ids, (rotor, surface), sequences)
             counts = [sum(d == "entry" for d, n in seq) for seq in sequences]
-            critical = sequences[0].keys() != sequences[1].keys()
+            counts_by_mode = []
+            for sample in sampling:
+                modes = sample["surfaces"][surface]["events"]
+                counts_by_mode.append({mode: sum(event["rotor_id"] == rotor for event in events)
+                                       for mode, events in modes.items()})
+            sampling_stable = all(len(set(count.values())) == 1 for count in counts_by_mode)
+            mismatch = sequences[0].keys() != sequences[1].keys()
+            grazing = [[item for item in report["metrics"]["near_tangencies"]
+                        if item["rotor"] == rotor and item["surface"] == surface] for report in reports]
+            critical = mismatch or not sampling_stable or bool(grazing[0]) != bool(grazing[1])
+            for row in rows:
+                row["pairing"] = ("unpaired" if row["comparison"] is None else
+                                  "ordinal_only" if mismatch else "matched")
+            if mismatch and sampling_stable:
+                explanation = "Counts differ between closed loops and persist across both sampling phases."
+            elif not sampling_stable:
+                explanation = "Counts change with sampling on a fixed trajectory."
+            else:
+                explanation = "Counts agree at all tested resolutions and phases."
             final = [report["checks"]["stable_final_second"] and
                      bool(np.all(h[f"height_{surface}_m"][h["t"] >= 9, j] > 0))
                      for report, h in zip(reports, histories)]
             stable = all(row["comparison"] and all(v and v["stable"] for v in row["comparison"].values())
                          for row in rows)
             results.append(dict(rotor=rotor, surface=surface, entries=counts, critical=critical,
-                                final_exit=final, final_exit_stable=all(final),
+                                sampling_counts=counts_by_mode, interpretation=explanation,
+                                grazing=grazing, final_exit=final, final_exit_stable=all(final),
                                 event_impulses="undetermined" if critical or not rows else
                                 "stable" if stable else "investigate", events=rows,
                                 common_window_s=COMMON, common_impulses=common))
@@ -120,6 +139,11 @@ def first_divergence(histories, ids, output):
     if hits:
         index, name = min(hits)
         window = slice(max(0, index-5), index+6)
+        if t[index] < 4:
+            for side, h in zip(SIDES, histories):
+                mask = (h["t"] >= t[window][0]) & (h["t"] <= 4.8)
+                np.savez_compressed(output / f"{side}-extended.npz",
+                                    **{k: v[mask] for k, v in h.items()})
         first = dict(index=index, time_s=t[index], channel=name, times_s=t[window],
                      coarse={k: v[window] for k, v in a.items()},
                      fine={k: v[window] for k, v in b.items()},
@@ -150,7 +174,7 @@ def analyze(source, output):
               for rotor in ids} for key in ("T", "Q", "I")}
     comparison.update(position_stable=comparison["position_distance_m"] <= .005,
                       tilt_stable=abs(comparison["tilt_difference_deg"]) <= .5,
-                      rotors=rotor_results(histories, reports, ids),
+                      rotors=rotor_results(histories, reports, ids, samples),
                       native=[{key: r["metrics"][key] for key in
                                ("peaks", "peak_times_s", "near_tangencies")} for r in reports])
     _write(output / "comparison.json", comparison)
