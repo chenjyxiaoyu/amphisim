@@ -2,10 +2,12 @@
 
 from dataclasses import asdict, replace
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -16,6 +18,7 @@ from amphisim.simulation.build import prepare
 from amphisim.simulation.initialize import initialize
 from amphisim.simulation.step import Workspace, step
 from amphisim.six_dof import execute
+from amphisim.validation.convergence import prepare_case
 
 ROOT = Path(__file__).resolve().parents[1]
 SCENARIO = "spectrum_coupled_exit"
@@ -25,6 +28,12 @@ OVERRIDES = {
     "model_versions": {"wake_period_s": .01},
     "recording": {"level": "full", "plots": False},
 }
+
+
+def run_wave(directory, stop, resume=None):
+    options = SimpleNamespace(scenario=SCENARIO, output_dir=str(directory), overrides=OVERRIDES,
+                              resume=resume, config_overrides=None, dt=None, duration=None, initial_yaw_deg=None)
+    return execute(options, resource_root=ROOT, cancelled=stop)[1]
 
 
 class SpeedupEquivalenceTest(unittest.TestCase):
@@ -63,12 +72,7 @@ class SpeedupEquivalenceTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
 
-            def run(name, stop, resume=None):
-                options = SimpleNamespace(scenario=SCENARIO, output_dir=str(root / name), overrides=OVERRIDES,
-                                          resume=resume, config_overrides=None, dt=None, duration=None, initial_yaw_deg=None)
-                return execute(options, resource_root=ROOT, cancelled=stop)[1]
-
-            complete = run("continuous", lambda: False)
+            complete = run_wave(root / "continuous", lambda: False)
             self.assertEqual(complete["status"], "complete")
             ticks = 0
 
@@ -77,14 +81,14 @@ class SpeedupEquivalenceTest(unittest.TestCase):
                 ticks += 1
                 return ticks > 16
 
-            interrupted = run("cancelled", cancel)
+            interrupted = run_wave(root / "cancelled", cancel)
             self.assertEqual(interrupted["status"], "cancelled")
             with self.assertRaisesRegex(ValueError, "incomplete"):
                 open_archive(root / "cancelled")
             checkpoint = root / "cancelled" / "checkpoint.json"
             index = json.loads(checkpoint.read_text())["state"]["step"]
             self.assertEqual(index, 16)
-            resumed = run("resumed", lambda: False, resume=str(checkpoint))
+            resumed = run_wave(root / "resumed", lambda: False, resume=str(checkpoint))
             self.assertEqual(resumed["status"], "complete")
             continuous = open_archive(root / "continuous")
             restarted = open_archive(root / "resumed")
@@ -93,5 +97,40 @@ class SpeedupEquivalenceTest(unittest.TestCase):
             frame_offset = index // 10
             for name, values in restarted.wake.items():
                 full = continuous.wake[name]
-                expected = full[index:] - frame_offset if name == "sample_frame" else full[frame_offset:] if full.ndim else full
+                if name == "sample_frame":
+                    expected = full[index:] - frame_offset
+                else:
+                    expected = full[frame_offset:] if full.ndim else full
                 np.testing.assert_array_equal(values, expected, err_msg=name)
+
+
+    def test_disk_refinement_binds_the_requested_sample_grid(self):
+        for scale in (.5, 2):
+            model, settings = prepare_case(ROOT, .001, .01, disk_scale=scale)
+            self.assertEqual((settings["rings"], settings["sectors"]), (round(4 * scale), round(12 * scale)))
+            state, _ = initialize(model)
+            view, candidate = step(model, state, None, Workspace(), advance=True)
+            self.assertEqual(candidate.step, 1)
+            self.assertEqual(view.wet_diagnostics.disk.wet_fraction.shape, (4,))
+
+    def test_cancellation_after_links_rolls_back_complete_artifacts(self):
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / "archive"
+            linked = False
+            link = os.link
+
+            def stop_after_wake_link(source, target):
+                nonlocal linked
+                link(source, target)
+                if Path(target) == output / "wake_grid.npz":
+                    linked = True
+
+            with patch("amphisim.results.six_dof.os.link", side_effect=stop_after_wake_link):
+                report = run_wave(output, lambda: linked)
+
+            self.assertTrue(linked)
+            self.assertEqual(report["status"], "cancelled")
+            self.assertFalse((output / "wake_grid.npz").exists())
+            self.assertFalse((output / "history.npz").exists())
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                open_archive(output)

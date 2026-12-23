@@ -11,9 +11,8 @@ from time import perf_counter
 import numpy as np
 
 from amphisim.environment.wake_grid import WakeGrid
-from amphisim.propeller.disk import DiskGrid
 from amphisim.results.six_dof import json_ready
-from amphisim.simulation.build import prepare_scenario
+from amphisim.simulation.build import DEFAULT_DISK_RESOLUTION, prepare_scenario
 from amphisim.simulation.run import simulate
 
 
@@ -119,23 +118,20 @@ def compare(coarse, fine):
 
 
 def prepare_case(inputs, dt, wake, grid_scale=1, disk_scale=1):
+    rings, sectors = (round(count * disk_scale) for count in DEFAULT_DISK_RESOLUTION)
     model = prepare_scenario(inputs, "spectrum_coupled_exit", {"dt":dt},
-        {"timing":{"control_period_s":.002}, "model_versions":{"wake_period_s":wake}})
+        {"timing":{"control_period_s":.002}, "model_versions":{"wake_period_s":wake}},
+        disk_resolution=(rings, sectors))
     wet = model.wet_step
     water = wet.water
-    prop = model.propeller_map.params
-    radius = prop.D/2
     grid = water.grid
     if grid_scale != 1:
         half_cells = round(grid.half_cells * grid_scale)
         spacing = grid.dx * grid.half_cells / half_cells
         grid = WakeGrid.from_spacing(spacing, half_cells, grid.speed)
-    rings, sectors = round(wet.grid.rings*disk_scale), round(wet.grid.sectors*disk_scale)
-    disk = wet.grid if disk_scale == 1 else DiskGrid.build(model.shaft_layout.axis_B, radius, prop.hubR,
-                                                           rings=rings, sectors=sectors)
-    if grid_scale != 1 or disk_scale != 1:
+    if grid_scale != 1:
         digest = sha256(f"{model.model_digest}:{grid.dx}:{rings}:{sectors}".encode()).hexdigest()
-        model = replace(model, wet_step=replace(wet, grid=disk, water=replace(water, grid=grid)),
+        model = replace(model, wet_step=replace(wet, water=replace(water, grid=grid)),
                         model_digest=digest)
     settings = {"dt_s":dt, "wake_period_s":model.clock.wake_stride*dt,
                 "control_period_s":model.clock.control_period_s, "grid_dx_m":grid.dx,

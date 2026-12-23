@@ -53,6 +53,8 @@ from amphisim.vehicle.geometry import DisplacementGeometry
 type Capability = tuple[str, str | bool]
 type Implementation = Callable[..., object]
 
+DEFAULT_DISK_RESOLUTION = (4, 12)
+
 # Register concrete implementations here as their numerical modules land.
 _IMPLEMENTATIONS: Mapping[Capability, Implementation] = MappingProxyType({
     ("rigid_body", "numpy"): solve,
@@ -299,7 +301,7 @@ def prepare(
     plant_interpolation: str | None = None,
     controller_interpolation: str | None = None,
     disk_weighting: str = "legacy",
-    disk_resolution: tuple[int, int] = (4, 12),
+    disk_resolution: tuple[int, int] = DEFAULT_DISK_RESOLUTION,
     directional_memory: DirectionalMemory | None = None,
 ) -> PreparedModel:
     """Bind stateless implementations to constants. Each run owns its mutable state."""
@@ -516,7 +518,7 @@ def prepare(
         sources["static_table"] = table_source
     if disk_weighting not in ("legacy", "area", "radial"):
         raise ValueError("unknown disk load weighting")
-    if disk_weighting != "legacy" or disk_resolution != (4, 12) or directional_memory is not None:
+    if disk_weighting != "legacy" or disk_resolution != DEFAULT_DISK_RESOLUTION or directional_memory is not None:
         if not wet:
             raise ValueError("disk load options require a wet runtime")
         sources["disk_loads"] = {"weighting": disk_weighting, "resolution": disk_resolution,
