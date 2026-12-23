@@ -118,8 +118,13 @@ def execute(options, *, resource_root: Path, cancelled, progress=None, render=No
         if root is not None:
             from tempfile import mkdtemp
 
-            root.mkdir(parents=True, exist_ok=True)
-            output = mkdtemp(prefix=f"{options.scenario}_", dir=root.resolve())
+            try:
+                root.mkdir(parents=True, exist_ok=True)
+                output = mkdtemp(prefix=f"{options.scenario}_", dir=root.resolve())
+            except OSError as error:
+                raise OSError(f"output_root: {error}") from error
+            except ValueError as error:
+                raise ValueError(f"output_root: {error}") from error
         directory = reserve_output_dir(output, _default_path(model))
     except (ValueError, OSError) as error:
         return 2, {**summary, "status": "parameter_error", "error": str(error), "error_type": type(error).__name__, "io_error": isinstance(error, OSError)}

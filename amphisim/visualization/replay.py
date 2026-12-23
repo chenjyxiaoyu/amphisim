@@ -121,9 +121,19 @@ def draw(axes, replay, time_s, *, top=False, hide_actual=False, section=False, p
     if replay.archive.config["archive_kind"] != "dry_hover_core_v1":
         x, y = np.meshgrid(*(np.linspace(lo, hi, 33) for lo, hi in limits[:2]))
         height = replay.elevation(frame, np.stack((x, y), axis=-1))
-        if height.max() >= limits[2, 0] and height.min() <= limits[2, 1]:
+        shadow = shadows(faces, lambda xy: replay.elevation(frame, xy))
+        if height.max() < limits[2, 0] and shadow:
+            # The water is below the fixed motion envelope. Keep world limits intact.
+            from matplotlib.collections import PolyCollection
+
+            inset = axes.inset_axes((.01, .77, .20, .20))
+            inset.set(xlim=limits[0], ylim=limits[1], aspect="equal", xticks=[], yticks=[],
+                      facecolor="#caedff")
+            inset.set_title("Water · XY", fontsize=7)
+            inset.add_collection(PolyCollection([face[:, :2] for face in shadow],
+                                                facecolors="#174766", alpha=.16))
+        elif height.max() >= limits[2, 0] and height.min() <= limits[2, 1]:
             axes.plot_surface(x, y, height, color="#81d4fa", alpha=.42, shade=False, linewidth=0, zorder=1)
-            shadow = shadows(faces, lambda xy: replay.elevation(frame, xy))
             if shadow:
                 axes.add_collection3d(Poly3DCollection(shadow, facecolors="#174766", alpha=.16, zorder=2))
             if section:

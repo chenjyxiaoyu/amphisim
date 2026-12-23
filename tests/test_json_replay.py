@@ -91,3 +91,16 @@ class JsonReplayTests(unittest.TestCase):
             capture_output=True, check=True,
         )
         self.assertEqual(len(frames.stdout), 2 * 1200 * 500 * 3)
+
+    def test_output_root_field_and_offscreen_shadow(self):
+        self.config["output_root"] = "simulation.json"
+        self.assertIn("output_root", self.run_config()["error"])
+        self.config["output_root"] = "runs"
+        self.config["reference"].update(initial_z_m=.15, target_z_m=.20)
+        run = replay.Replay(self.run_config()["output_dir"])
+        axis = Figure().add_subplot(projection="3d")
+        for t in (0., .008):
+            replay.draw(axis, run, t)
+            self.assertGreater(axis.get_zlim()[0], .035)
+            self.assertEqual(len(axis.child_axes), 1)
+            self.assertTrue(axis.child_axes[0].collections)
