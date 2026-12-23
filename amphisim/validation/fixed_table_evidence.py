@@ -27,14 +27,15 @@ STUDIES = {
 }
 
 
-def crossing_rows(group, source, comparison, clocks):
+def crossing_rows(group, source, comparison, physics_steps, *, control, wake):
     """Keep native event pairing, windows and limits alongside signed scalar differences."""
     return [
         {**row, "group": group, "source": str(source), "comparison": comparison,
-         "clock_s": clocks, "difference_order": "coarse_minus_fine",
+         "clock_s": {"physics": physics_steps, "control": control, "wake": wake},
+         "difference_order": "coarse_minus_fine",
          "units": {"time": "s", "entries": "count", "T": "N s", "Q": "N m s"},
          "entries_difference": row["entries"][0] - row["entries"][1],
-         "final_exit_status": ("stable" if row["final_exit_stable"] else "investigate")}
+         "final_exit_status": ("stable" if row["final_exit_stable"] else "undetermined")}
         for row in read_json(source)["rotors"]
     ]
 
@@ -58,7 +59,9 @@ def regression_rows(freeze, regression, output):
         record = {
             "case": case, "archive": str(archive) if archive.is_dir() else None,
             "report": str(case_dir / "case.json"), "log": str(case_dir / "worker.log"),
-            "status": row["status"], "task_passed": row["passed"], "checks": row.get("checks"),
+            "status": row["status"], "classification": row["classification"],
+            "task_passed": row["passed"], "checks": row.get("checks"),
+            "task_stability": row.get("stability"),
             "failure": row.get("first_failure"), "numerically_healthy": assessment.get("solver_healthy"),
             "actual_clock": {key: row["clock"].get(key) for key in
                              ("dt_s", "control_period_s", "wake_period_s", "duration_s", "intervals")}
@@ -110,11 +113,14 @@ def publish(freeze_path, runs, regression, output):
         native = data.get("native")
         if native and native["status"] == "complete":
             rows.extend(crossing_rows(trial, refined_path.parent / native["file"],
-                                      "same_trial_coarse_and_fine", plan["dt_s"]))
+                                      "same_trial_coarse_and_fine", plan["dt_s"],
+                                      control=plan["control_s"],
+                                      wake=plan["wake_s"] if trial.startswith("spectrum_") else None))
         elif not trial.startswith("hover/"):
             unavailable.append({"group": trial, "reason": "no complete pair of native histories"})
     m2 = runs / "fixed-reference-09-m2-final/comparison.json"
-    rows.extend(crossing_rows("first_round_spectrum_m2", m2, "same_model_coarse_and_fine", [.0005, .00025]))
+    rows.extend(crossing_rows("first_round_spectrum_m2", m2, "same_model_coarse_and_fine",
+                              [.0005, .00025], control=.002, wake=.01))
     output.mkdir(parents=True, exist_ok=False)
     write(output / "crossings.json", {"rows": rows, "unavailable": unavailable})
     regressions = list(regression_rows(freeze, regression, output))
@@ -128,6 +134,8 @@ def publish(freeze_path, runs, regression, output):
         "freeze": {"path": str(freeze_path), "sha256": freeze_digest, "reason": freeze["reason"],
                    "selected_configuration": freeze["selection"]},
         "source_and_inputs": str(regression / "manifest.json"),
+        "evidence_replay_guide": str(Path(__file__).resolve().parents[3] /
+                                     ".scratch/simulation-optimization/13-fixed-table-evidence-validation.md"),
         "fixed_table": table,
         "scope": {
             "historical": "冻结配置及原过渡策略，作为可复现的整机与性能对照",
