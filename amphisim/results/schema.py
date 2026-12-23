@@ -142,6 +142,7 @@ AUXILIARY_FIELDS = MappingProxyType({
     "reference_velocity_world_mps": CONTROL_FIELDS["reference_velocity_world_mps"],
     "command_rpm": Field("rpm", "nominal controller shaft speed on update", (4,)),
     "target_thrust_N": Field("N", "adopted controller target thrust on update", (4,)),
+    "inverse_requested_thrust_N": Field("N", "requested per-rotor thrust before inverse-domain clipping", (4,)),
     "target_thrust_clipped": Field("1", "target constrained to inverse curve domain on update", (4,), "bool"),
     "esc_loss_W": Field("W", "effective ESC power loss", (4,)),
     "shaft_stop_Nm": Field("N·m", "unilateral zero-speed reaction", (4,)),

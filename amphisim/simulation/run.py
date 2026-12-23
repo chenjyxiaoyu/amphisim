@@ -81,6 +81,8 @@ def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
         "reference_valid": view.reference is not None,
         "current_limited": bus.current_limited,
         "command_rpm": np.zeros(4) if command is None else command.rpm,
+        "inverse_requested_thrust_N": (np.zeros(4) if command is None or command.inverse_requested_thrust_N is None
+                                      else command.inverse_requested_thrust_N),
         "target_thrust_N": np.zeros(4) if command is None else command.thrust_N,
         "target_thrust_clipped": (np.zeros(4, dtype=bool) if command is None or command.target_thrust_clipped is None
                                   else command.target_thrust_clipped),

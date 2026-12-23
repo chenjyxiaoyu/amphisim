@@ -66,6 +66,8 @@ def run(root, output, archives=None):
         report["fixtures"][name]=dict(volume=wet.volume_m3,centroid_B=wet.centroid_B,
             buoyancy_W=buoyancy.force_W,moment_B=buoyancy.moment_B,
             min_effective_eigenvalue=np.linalg.eigvalsh(answer.effective_inertia)[0],residual=answer.residual)
+    report["relative_flow"] = relative_flow_fixture(model,section)
+    report["wave_refinement"] = wave_refinement(root,model,section,output)
     report["time_refinement"] = entry_refinement(model,section,output)
     _,trim=initialize(model)
     report["trim"]=dict(rpm=trim.rpm,residual=trim.force_residual_W_N)
@@ -76,6 +78,71 @@ def run(root, output, archives=None):
         }
     write(output/"report.json",report)
 
+
+
+
+def relative_flow_fixture(model,section):
+    ids=model.displacement.section_ids
+    R=np.eye(3)
+    zero=np.zeros((len(ids),3))
+    body=BodyState([0,0,-1],[0,0,0],[1,0,0,0],[0,0,0])
+    kin=kinematics(model.geometry,body)
+    wet=immerse(model.displacement,R,kin.centers_W,np.zeros(len(ids)),zero[:,:2])
+    velocity=np.array([.3,-.15,.05])
+    omega=np.array([.2,-.1,.4])
+    section_velocity=velocity+np.cross(omega,wet.centroid_B)
+    relative=np.array([.1,.2,-.3])
+    for flow,expected in ((section_velocity,zero),(section_velocity-relative,
+            np.broadcast_to(-.5*section.density*section.area_B*relative*abs(relative),zero.shape))):
+        _,terms=section.evaluate(wet,ids,R,velocity,omega,flow,zero,None,.001)
+        np.testing.assert_allclose(terms.force_W[:len(ids)],expected,atol=1e-12)
+        np.testing.assert_allclose(terms.moment_B[:len(ids)],np.cross(wet.centroid_B,expected),atol=1e-12)
+    return dict(relative_velocity=relative,drag_W=expected,maximum_drag_power=np.max(expected@relative))
+
+
+def wave_refinement(root,model,section,output):
+    """Hold the trajectory and integration clock fixed while refining background wave sampling."""
+    wave=prepare_scenario(root,"spectrum_coupled_exit",{}, {})
+    surface=wave.wet_step.water.surface
+    ids=model.geometry.section_ids
+    t=np.linspace(0,1,501)
+    dt=t[1]-t[0]
+    report={}
+    for stride in (16,8,4,1):
+        values=[]
+        previous=None
+        for time in t:
+            body=BodyState([.15*time,0,.14-.28*time],[.15,0,-.28],[1,0,0,0],[0,0,0])
+            points=kinematics(model.geometry,body)
+            period=stride*dt
+            start=np.floor(time/period)*period
+            phase=(time-start)/period
+            a=surface.sample(points.centers_W,start if stride > 1 else time)
+            b=surface.sample(points.centers_W,start+period) if stride > 1 else a
+            eta=(1-phase)*a.eta_m+phase*b.eta_m
+            slope=(1-phase)*a.slope+phase*b.slope
+            flow=(1-phase)*a.velocity_W+phase*b.velocity_W
+            acceleration=(1-phase)*a.acceleration_W+phase*b.acceleration_W
+            wet=immerse(model.displacement,points.R_WB,points.centers_W,eta,slope)
+            added,terms=section.evaluate(wet,ids,points.R_WB,np.asarray(body.velocity_W),
+                np.zeros(3),flow,acceleration,previous,dt)
+            buoyancy=distributed_terms(wet,ids,points.R_WB,section.density,model.dry_body.gravity_mps2)
+            loads=assemble(buoyancy,terms,added_inertia=added)
+            values.append(np.r_[loads.force_W,loads.moment_B])
+            previous=wet.fraction
+        values=np.asarray(values)
+        np.savez_compressed(output/f"wave-stride-{stride}.npz",t=t,force=values[:,:3],moment=values[:,3:])
+        report[str(stride)] = dict(peak=abs(values).max(axis=0),impulse=np.trapz(values,t,axis=0))
+    truth=report["1"]
+    for name in ("16","8","4"):
+        case=report[name]
+        for quantity,factor in (("peak",.05),("impulse",.02)):
+            difference=case[quantity]-truth[quantity]
+            case[quantity+"_difference"]=difference
+            case[quantity+"_investigate"]=abs(difference)>np.maximum(
+                np.r_[np.full(3,1e-4),np.full(3,1e-6)],factor*abs(truth[quantity]))
+    return dict(integration_dt_s=dt,states=report,model_digest=wave.model_digest,
+                scope="prescribed motion, background waves; wake held disabled")
 
 
 def entry_refinement(model,section,output):

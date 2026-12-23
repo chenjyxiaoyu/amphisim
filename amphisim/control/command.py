@@ -1,7 +1,7 @@
 """Control commands available to the simulation scheduler."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import sqrt, tau
 
 import numpy as np
@@ -30,6 +30,7 @@ class AirCommand:
     candidate_bus_V: float = 0.
     candidate_current_A: np.ndarray | None = None
     target_thrust_clipped: np.ndarray | None = None
+    inverse_requested_thrust_N: np.ndarray | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +81,7 @@ class AirCommandMap:
                     lo, adopted, solution = scale, trial, feasible
         rpm, duty = solution
         return AirCommand(constant_array(duty), adopted, rpm, adopted != requested,
-                          target_thrust_clipped=target != requested)
+                          target_thrust_clipped=target != requested, inverse_requested_thrust_N=requested)
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,7 +96,10 @@ class PriorityCommandMap:
 
     coordinate: Callable = lambda value: value
     speed_from_coordinate: Callable = lambda value: value
-    coordinate_grid: np.ndarray | None = None
+    coordinate_grid: np.ndarray = field(init=False, repr=False)
+
+    def __post_init__(self):
+        object.__setattr__(self, "coordinate_grid", constant_array(self.coordinate(self.rpm_grid)))
 
     def compute(self, demand, speed, weights):
         electrical = self.electrical
@@ -111,7 +115,7 @@ class PriorityCommandMap:
         actual_rpm = speed * (60 / tau)
         def interpolate(values, x, rows):
             return np.array([np.interp(value, nodes, row) for value, nodes, row in zip(values, x, rows, strict=True)])
-        grid = np.broadcast_to(rpm_grid if self.coordinate_grid is None else self.coordinate_grid, thrust.shape)
+        grid = np.broadcast_to(self.coordinate_grid, thrust.shape)
         actual_thrust = interpolate(self.coordinate(actual_rpm), grid, thrust)
         actual_torque = interpolate(self.coordinate(actual_rpm), grid, torque)
         yaw_slope = np.divide(actual_torque, actual_thrust, out=torque[:, -1] / thrust[:, -1], where=actual_thrust >= 1e-6)
@@ -157,4 +161,4 @@ class PriorityCommandMap:
                    (stage > 0 or not np.allclose(achieved, requested, atol=1e-7, rtol=0)))
         return AirCommand(constant_array(np.clip(duty, 0., 1.)), target, rpm, limited, requested, achieved, limits,
                           stage, degenerate, bus, current,
-                          (target < thrust[:, 0]) | (target > thrust[:, -1]))
+                          (target < thrust[:, 0]) | (target > thrust[:, -1]), target)

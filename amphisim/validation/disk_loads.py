@@ -57,10 +57,10 @@ def run(root, output, memory=False):
                 baseline_events = events
             if stride == 1:
                 assert events == baseline_events
-            key=f"{tilt:+.2f}-{i:02d}"
+            case_id=f"{tilt:+.2f}-{i:02d}"
             loads = {name: np.array([getattr(sample.loads,name) for sample in samples])
                      for name in ("T_N","Q_Nm","target","used","next_weight")}
-            np.savez_compressed(output/(key+".npz"),t=times,
+            np.savez_compressed(output/(case_id+".npz"),t=times,
                 wet=np.array([s.disk_wetting.wet_fraction for s in samples]),
                 clearance=np.array([s.hub_clearance_m[2] for s in samples]), **loads)
             if not memory and tilt != 0.:
@@ -78,13 +78,16 @@ def run(root, output, memory=False):
                                      * ((abs(h[indices][1:]) <= radius) & (abs(h[indices][:-1]) <= radius))[:, None],axis=0))
                         for name in ("T_N","Q_Nm")}
             event_impulses = {}
+            occurrences = {}
             for event in events:
                 col = model.geometry.rotor_ids.index(event.rotor_id)
+                group=(event.rotor_id,event.direction)
+                occurrences[group]=occurrences.get(group,0)+1
                 a,b = event.time_s-.1,event.time_s+.1
                 if a < times[0] or b > times[-1]:
                     continue
                 window = np.r_[a,times[(times > a) & (times < b)],b]
-                key_event = f"{event.rotor_id}.{len(event_impulses)}"
+                key_event = f"{event.rotor_id}.{event.direction}.{occurrences[group]}"
                 event_impulses[key_event] = {
                     name: np.trapz(np.interp(window,times,loads[name][:,col]),window)
                     for name in ("T_N","Q_Nm")
@@ -113,7 +116,10 @@ def run(root, output, memory=False):
                                 np.maximum(1e-4 if key == "T_N" else 1e-6, rate*abs(fine[metric]))
                             for metric,rate in (("peak",.05),("impulse",.02),("wet_window_impulse",.02))
                         }
-                    for event in event_impulses.keys() & fine_summary["event_impulses"].keys():
+                    summaries["unpaired_event_windows"] = sorted(
+                        event_impulses.keys() ^ fine_summary["event_impulses"].keys()
+                    )
+                    for event in sorted(event_impulses.keys() & fine_summary["event_impulses"].keys()):
                         for name in ("T_N","Q_Nm"):
                             fine_impulse=fine_summary["event_impulses"][event][name]
                             delta=event_impulses[event][name]-fine_impulse
@@ -134,7 +140,7 @@ def run(root, output, memory=False):
                         {metric: summaries[name][metric]-previous[name][metric] for metric in summaries[name]}
                         for name in ("T_N","Q_Nm")}
                 reductions[tilt,weight] = summaries
-            report["cases"][key] = dict(weight=weight, grid=[rings,sectors], stride=stride,
+            report["cases"][case_id] = dict(weight=weight, grid=[rings,sectors], stride=stride,
                                         memory=str(memory_policy), event_count=len(events),
                                         endpoints_from_pure=endpoint, **summaries)
     write(output/"report.json",report)

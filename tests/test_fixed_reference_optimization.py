@@ -40,6 +40,11 @@ class OptimizationTests(TestCase):
         self.assertEqual(air_T["effective"]["rotors"]["M1"]["outside_s"],0)
         self.assertEqual(out["air_Q"]["effective"]["rotors"]["M1"]["outside_s"],1)
         self.assertEqual(out["water_Q"]["effective"]["rotors"]["M1"]["known_s"],2)
+        self.assertNotIn("Q",air_T["effective"]["rotors"]["M1"]["known_abs_load_integral"])
+        weights[1,0,0]=np.nan
+        unknown=static_contribution_domains([0.,1.,3.],("M1",),[[120],[80],[120]],
+                                            np.ones((3,1,2,2)),weights,[0,100])
+        self.assertEqual(unknown["air_T"]["effective"]["rotors"]["M1"]["status"],"unknown")
 
     def test_radius_weights_distinguish_inner_and_outer_same_area(self):
         grid=DiskGrid.build([[0,0,1]],.1,rings=2,sectors=8)
@@ -85,6 +90,10 @@ class OptimizationTests(TestCase):
                                    atol=1e-12)
         corrupt=dict(history,step_load_torque_Nm=history["step_load_torque_Nm"]+1)
         self.assertEqual(audit_energy(corrupt,model.powertrain)["status"],"failed")
+        _,loaded,loaded_audit=response(model,np.full(4,30.),np.full((3,4),.5),np.full((3,4),.01),energy=True)
+        self.assertEqual(loaded_audit["status"],"passed")
+        swapped=dict(loaded,Q=loaded["step_load_torque_Nm"])
+        self.assertEqual(audit_energy(swapped,model.powertrain)["status"],"failed")
         repeated={key: np.concatenate((value,value[-1:]),axis=0) for key,value in history.items()}
         with self.assertRaises(ValueError):
             audit_energy(repeated,model.powertrain)
