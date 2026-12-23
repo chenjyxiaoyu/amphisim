@@ -2,6 +2,7 @@
 
 import argparse
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
@@ -16,7 +17,8 @@ from amphisim.validation.cases import BENCHMARK_CASE
 from amphisim.validation.drive_energy import audit_energy
 from amphisim.validation.native import verify_inputs
 from amphisim.validation.paired_trials import write
-from amphisim.validation.performance_baseline import archived_model, read_json
+from amphisim.validation.performance_baseline import PROJECT, archived_model, read_json
+from amphisim.validation.performance_candidates import _snapshot
 from amphisim.validation.speedup import members, verify
 
 
@@ -30,10 +32,17 @@ def run(freeze_path, performance, output):
     summary = read_json(performance / "summary.json")
     if freeze_digest != summary["freeze_sha256"]:
         raise ValueError("regression and performance runs require the same freeze")
+    with TemporaryDirectory(prefix="amphisim-regression-source-") as directory:
+        snapshot = Path(directory) / "candidate"
+        _snapshot(summary["candidate"], snapshot)
+        source = {str(path.relative_to(snapshot)): _digest(path)
+                  for path in (snapshot / "amphisim").rglob("*.py")}
+    verify_inputs(PROJECT, source)
     freeze = read_json(freeze_path)
     inputs = Path(freeze["input_root"])
     verify_inputs(inputs, freeze["input_sha256"])
     output.mkdir(parents=True, exist_ok=False)
+    write(output / "protocol.json", {"candidate": summary["candidate"], "freeze_sha256": freeze_digest})
     records = []
     for case in REGRESSIONS:
         spec = freeze["cases"][case]
@@ -95,7 +104,12 @@ def run(freeze_path, performance, output):
         },
     }))
     audit = audit_energy(archive.history, model.powertrain)
-    ledger = {name: audit[name] for name in ("status", "intervals", "channels")}
+    ledger = {name: audit[name] for name in ("status", "intervals", "channels", "missing") if name in audit}
+    if audit["status"] != "unknown":
+        ledger["interval_totals"] = {
+            name: np.sum(values, axis=0)
+            for name, values in audit.items() if name.endswith("_J") or name == "unresolved_film_momentum"
+        }
     write(output / "energy.json", json_ready(ledger))
     if audit["status"] != "passed":
         raise ValueError("candidate failed the independent interval energy audit")
@@ -127,6 +141,7 @@ def run(freeze_path, performance, output):
         }
     write(output / "historical_task49.json", historical_rows)
     verify_inputs(inputs, freeze["input_sha256"])
+    verify_inputs(PROJECT, source)
     if _digest(freeze_path) != freeze_digest:
         raise ValueError("freeze changed during regression")
 
