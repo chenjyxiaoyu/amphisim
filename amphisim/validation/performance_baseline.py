@@ -145,26 +145,29 @@ def sample_process(directory, pid):
     except (FileNotFoundError, ProcessLookupError):
         lines = []
     status = {line.split()[0]: int(line.split()[1]) for line in lines
-              if line.startswith(("VmRSS:", "Threads:"))}
-    return phase, allocated, logical, status.get("VmRSS:", 0) * 1024, status.get("Threads:", 0)
+              if line.startswith(("VmRSS:", "RssAnon:", "RssFile:", "RssShmem:", "Threads:"))}
+    resident = {name: status.get(key, 0) * 1024 for name, key in (
+        ("total", "VmRSS:"), ("anonymous", "RssAnon:"), ("file", "RssFile:"), ("shared", "RssShmem:"),
+    )}
+    return phase, allocated, logical, resident, status.get("Threads:", 0)
 
 
-def measure(freeze_path, spec, case, target, profile=False):
+def measure(freeze_path, spec, case, target, profile=False, *, project=PROJECT):
     target.mkdir()
     args = [sys.executable, "-B", "-m", "amphisim.validation.performance_baseline",
             str(freeze_path), str(target), "--worker", case]
     if profile:
         args.append("--profile")
-    env = {**os.environ, **THREADS, "PYTHONPATH": str(PROJECT)}
+    env = {**os.environ, **THREADS, "PYTHONPATH": str(project)}
     peak_disk = peak_logical = peak_threads = 0
-    rss_by_stage = {}
+    resident_by_stage = {}
     start = perf_counter_ns()
     with (target / "worker.log").open("wb") as log:
-        with subprocess.Popen(args, cwd=PROJECT, env=env, stdout=log, stderr=subprocess.STDOUT) as child:
+        with subprocess.Popen(args, cwd=project, env=env, stdout=log, stderr=subprocess.STDOUT) as child:
             while True:
                 stage, allocated, logical, rss, threads = sample_process(target / "archive", child.pid)
-                if rss:
-                    rss_by_stage[stage] = max(rss_by_stage.get(stage, 0), rss)
+                if rss["total"] > resident_by_stage.get(stage, {}).get("total", 0):
+                    resident_by_stage[stage] = rss
                 peak_threads = max(peak_threads, threads)
                 peak_disk, peak_logical = max(peak_disk, allocated), max(peak_logical, logical)
                 try:
@@ -176,7 +179,8 @@ def measure(freeze_path, spec, case, target, profile=False):
     archive = target / "archive"
     result = {"process_wall_ns": wall, "sampled_temporary_allocated_peak_bytes": peak_disk,
               "sampled_temporary_logical_peak_bytes": peak_logical, "return_code": child.returncode,
-              "sampled_stage_rss_bytes": rss_by_stage, "sampled_peak_process_threads": peak_threads}
+              "sampled_stage_rss_bytes": {stage: rss["total"] for stage, rss in resident_by_stage.items()},
+              "sampled_stage_rss_breakdown_bytes": resident_by_stage, "sampled_peak_process_threads": peak_threads}
     metrics = target / "measurement.json"
     write(metrics, result)
     if child.returncode:
