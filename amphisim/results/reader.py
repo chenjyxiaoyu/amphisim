@@ -47,6 +47,20 @@ TRAJECTORY_FIELDS = frozenset({
 
 def read_history(path: Path, meta: dict) -> Mapping[str, np.ndarray]:
     """Verify recorded schema and return independent read-only arrays."""
+    with np.load(path, allow_pickle=False) as file:
+        arrays = _validate_history(file, meta, retain=True)
+    return MappingProxyType({
+        name: np.asarray(memoryview(values).toreadonly()) for name, values in arrays.items()
+    })
+
+
+def validate_history_file(path: Path, meta: dict) -> None:
+    """Apply the reader's checks to a staged archive without retaining its columns."""
+    with np.load(path, allow_pickle=False) as file:
+        _validate_history(file, meta, retain=False)
+
+
+def _validate_history(file, meta, *, retain):
     if meta["schema_version"] != 1 or meta["archive_kind"] not in {"dry_hover_core_v1", "still_water_v1", "wave_crossing_v1"}:
         raise ValueError("unsupported archive schema")
     rotor_ids = [rotor["id"] for rotor in meta["resolved_config"]["vehicle"]["rotors"]]
@@ -74,10 +88,9 @@ def read_history(path: Path, meta: dict) -> Mapping[str, np.ndarray]:
         raise ValueError("invalid archive axes")
     inventory = meta["manifest"].get("inventory", {})
     expected_fields = {*fields, "step_t", *inventory}
-    with np.load(path, allow_pickle=False) as file:
-        if set(file.files) != expected_fields or len(file.files) != len(expected_fields):
-            raise ValueError("history fields do not match schema")
-        arrays = dict(file)
+    if set(file.files) != expected_fields or len(file.files) != len(expected_fields):
+        raise ValueError("history fields do not match schema")
+    arrays = dict(file) if retain else file
     for name, field in fields.items():
         array = arrays[name]
         expected = (count, *field.sample_shape(len(term_ids), len(meta.get("float_ids", ()))))
@@ -91,7 +104,7 @@ def read_history(path: Path, meta: dict) -> Mapping[str, np.ndarray]:
             raise ValueError(f"{name}: history metadata differs from data")
     if inventory:
         validate_inventory(arrays, meta, count)
-    if "active_terms" in arrays:
+    if "active_terms" in expected_fields:
         declared = meta["manifest"].get("load_terms")
         if declared is not None and [term["id"] for term in declared] != term_ids:
             raise ValueError("load term ordering contradicts manifest")
@@ -107,9 +120,7 @@ def read_history(path: Path, meta: dict) -> Mapping[str, np.ndarray]:
         raise ValueError("invalid interval time axis")
     if not np.allclose(np.linalg.norm(arrays["quaternion_wxyz"], axis=1), 1, rtol=0, atol=1e-9):
         raise ValueError("quaternion_wxyz: attitude is not normalized")
-    return MappingProxyType({
-        name: np.asarray(memoryview(values).toreadonly()) for name, values in arrays.items()
-    })
+    return arrays
 
 
 def open_archive(path: str | Path) -> Archive:

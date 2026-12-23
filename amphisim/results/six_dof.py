@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from amphisim.results.inventory import inventory_columns
-from amphisim.results.reader import TRAJECTORY_FIELDS, read_history
+from amphisim.results.reader import TRAJECTORY_FIELDS, validate_history_file
 
 MARKER = ".incomplete"
 
@@ -130,7 +130,7 @@ def write_archive(
         if level != "summary":
             stored = history if level == "full" else {key: history[key] for key in TRAJECTORY_FIELDS if key in history}
             np.savez(staging / "history.npz", **{**stored, "step_t": history["t"][:-1], **inventory})
-            read_history(staging / "history.npz", json.loads((staging / "config.json").read_text(encoding="utf-8")))
+            validate_history_file(staging / "history.npz", json.loads((staging / "config.json").read_text(encoding="utf-8")))
         if wake_archive is not None:
             os.link(wake_archive, staging / "wake_grid.npz")
         with (staging / "metrics.csv").open("x", encoding="utf-8", newline="") as stream:
