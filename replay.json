@@ -1,0 +1,6 @@
+{
+  "output_root": "runs/json",
+  "window": true,
+  "speed": 1.0,
+  "fps": 24
+}

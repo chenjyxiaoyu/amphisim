@@ -1,11 +1,15 @@
 """Inspect and render synchronized frames using only a completed archive."""
 
 import argparse
+import json
+import sys
+from time import monotonic
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
+from .airframe import AIR, WATER, Airframe, shadows
 from amphisim.vehicle.geometry import replay_pose
 from amphisim.environment.spectrum import Components
 from amphisim.environment.wake_grid import depression
@@ -23,6 +27,8 @@ class ReplayFrame:
     rotor_ids: tuple[str, ...]
     phase_rad: np.ndarray
     wake_frame: int | None
+    thrust_N: np.ndarray
+    blade_colors: tuple[str, ...]
 
 
 class Replay:
@@ -42,6 +48,8 @@ class Replay:
             self.arms = np.asarray(meta["mount_geometry"]["hub_arm_body_m"], dtype=float)
         self.axes = np.array([rotor["thrust_axis_body"] for rotor in rotors])
         self.radius = meta.get("rotor_radius_m", resolved["propulsion"]["propeller"]["params"]["D"] / 2)
+        self.airframe = Airframe(self.arms, self.axes, self.radius)
+        self.bounds = self.airframe.bounds(h)
         self.scenario = resolved["scenario"]
         self.omega = h["rpm"] * (np.pi / 30) * [rotor["spin"] for rotor in rotors]
         increment = np.diff(self.time)[:, None] * (self.omega[1:] + self.omega[:-1]) / 2
@@ -66,7 +74,15 @@ class Replay:
         q, rotation, hubs = replay_pose(p, q0, q1, ratio, self.arms)
         phase = self.phase[left] + dt * (self.omega[left] + ratio * (self.omega[right] - self.omega[left]) / 2)
         index = None if self.wake is None else int(self.wake["sample_frame"][left])
-        return ReplayFrame(float(time_s), p, q, rotation, hubs, self.ids, phase, index)
+        def interpolate(key):
+            values = self.history[key]
+            return values[left] + ratio * (values[right] - values[left])
+
+        colors = (AIR,) * len(self.ids)
+        if "height_local_m" in self.history:
+            colors = tuple(AIR if h >= 0 else WATER for h in interpolate("height_local_m"))
+        return ReplayFrame(float(time_s), p, q, rotation, hubs, self.ids, phase, index,
+                           interpolate("T"), colors)
 
     def elevation(self, frame, xy):
         points = np.concatenate((xy, np.zeros((*xy.shape[:-1], 1))), axis=-1)
@@ -94,49 +110,68 @@ class Replay:
         return eta
 
 
-def draw(axes, replay, time_s, *, top=False, follow=True, hide_actual=False, section=False, perspective=True):
+def draw(axes, replay, time_s, *, top=False, hide_actual=False, section=False, perspective=True):
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
     frame = replay.frame(time_s)
     axes.clear()
-    center = frame.position_m if follow else replay.history["position_world_m"].mean(axis=0)
-    span = .55 if follow else max(.55, float(np.ptp(replay.history["position_world_m"], axis=0).max()) * .65)
-    x, y = np.meshgrid(*(np.linspace(center[i] - span, center[i] + span, 29) for i in range(2)))
+    axes.computed_zorder = False
+    limits = replay.bounds.T
+    faces, colors = replay.airframe.mesh(frame)
     if replay.archive.config["archive_kind"] != "dry_hover_core_v1":
-        axes.plot_surface(x, y, replay.elevation(frame, np.stack((x, y), axis=-1)), color="steelblue", alpha=.45)
-        if section:
-            line = np.column_stack((x[0], np.full(x.shape[1], frame.position_m[1])))
-            axes.plot(*line.T, replay.elevation(frame, line), color="navy", linewidth=2.5)
-    position = frame.position_m
-    path = replay.history["position_world_m"]
+        x, y = np.meshgrid(*(np.linspace(lo, hi, 33) for lo, hi in limits[:2]))
+        height = replay.elevation(frame, np.stack((x, y), axis=-1))
+        if height.max() >= limits[2, 0] and height.min() <= limits[2, 1]:
+            axes.plot_surface(x, y, height, color="#81d4fa", alpha=.42, shade=False, linewidth=0, zorder=1)
+            shadow = shadows(faces, lambda xy: replay.elevation(frame, xy))
+            if shadow:
+                axes.add_collection3d(Poly3DCollection(shadow, facecolors="#174766", alpha=.16, zorder=2))
+            if section:
+                line = np.column_stack((x[0], np.full(x.shape[1], frame.position_m[1])))
+                axes.plot(*line.T, replay.elevation(frame, line), color="navy", linewidth=2.5)
     if not hide_actual:
-        axes.plot(*path.T, color="0.35", alpha=.65)
-    for i, (hub, rotor) in enumerate(zip(frame.hubs_m, frame.rotor_ids, strict=True)):
-        axes.plot(*np.vstack((position, hub)).T, color="0.2", linewidth=3)
-        spin_axis = replay.axes[i]
-        seed = np.eye(3)[np.argmin(abs(spin_axis))]
-        u = np.cross(spin_axis, seed)
-        u /= np.linalg.norm(u)
-        v = np.cross(spin_axis, u)
-        phase = frame.phase_rad[i]
-        arm = frame.rotation @ (np.cos(phase) * u + np.sin(phase) * v)
-        axes.plot(*np.vstack((hub - replay.radius * arm, hub + replay.radius * arm)).T, color=f"C{i}", linewidth=3)
-        axes.text(*hub, rotor, color=f"C{i}")
-    axes.set(xlim=(center[0]-span, center[0]+span), ylim=(center[1]-span, center[1]+span),
-             zlim=(min(0., center[2])-span, max(0., center[2])+span),
+        axes.plot(*replay.history["position_world_m"].T, color="#486174", alpha=.55)
+    body_count = len(replay.airframe.faces)
+    axes.add_collection3d(Poly3DCollection(faces[:body_count], facecolors=colors[:body_count],
+                                         edgecolors="#233748", linewidths=.18, shade=True, zorder=3))
+    axes.add_collection3d(Poly3DCollection(faces[body_count:], facecolors=colors[body_count:],
+                                         edgecolors=colors[body_count:], linewidths=.7, zorder=4))
+    for hub, rotor in zip(frame.hubs_m, frame.rotor_ids, strict=True):
+        axes.text(*hub, rotor, color="#162c42", fontsize=8, va="bottom", zorder=5)
+    axes.set(xlim=limits[0], ylim=limits[1], zlim=limits[2],
              xlabel="X (m)", ylabel="Y (m)", zlabel="Z (m)", title=f"{time_s:.3f} s")
+    axes.set_box_aspect(limits[:, 1] - limits[:, 0])
     axes.set_proj_type("persp" if perspective else "ortho")
     axes.view_init(90 if top else 25, -60)
 
 
-def export_video(replay, path, *, fps=24, speed=1., views=False, hide_actual=False):
+def draw_thrust(axis, replay, time_s):
+    frame = replay.frame(time_s)
+    axis.clear()
+    for rotor, curve, value in zip(frame.rotor_ids, replay.history["T"].T, frame.thrust_N, strict=True):
+        axis.plot(replay.time, curve, linewidth=1.3, label=f"{rotor}  {value:.4f} N")
+    axis.axvline(time_s, color="#283846", linestyle="--", linewidth=1)
+    axis.set(xlabel="Time (s)", ylabel="Thrust (N)", title=f"Rotor thrust   ·   {time_s:.3f} s")
+    axis.grid(alpha=.2)
+    axis.legend(ncol=2, loc="upper center", fontsize=8)
+    axis.margins(x=.02, y=.22)
+
+
+def export_video(replay, path, *, fps=24, speed=1., views=False, hide_actual=False, combined=False):
     import imageio_ffmpeg
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
     if type(fps) is not int or fps < 1 or not np.isfinite(speed) or speed <= 0:
         raise ValueError("fps and speed must be positive")
-    figure = Figure(figsize=(10 if views else 6, 5), dpi=100)
+    if combined and views:
+        raise ValueError("select either a thrust panel or a second view")
+    columns = 2 if views or combined else 1
+    width = 10 if views else 6 * columns
+    figure = Figure(figsize=(width, 5), dpi=100)
     canvas = FigureCanvasAgg(figure)
-    axes = [figure.add_subplot(1, 2 if views else 1, i + 1, projection="3d") for i in range(2 if views else 1)]
+    axes = [figure.add_subplot(1, columns, i + 1, projection="3d") for i in range(2 if views else 1)]
+    panel = figure.add_subplot(122) if combined else None
     count = max(2, round((replay.time[-1] - replay.time[0]) * fps / speed)) if len(replay.time) > 1 else 1
     times = np.linspace(replay.time[0], replay.time[-1], count)
     path = Path(path)
@@ -151,6 +186,8 @@ def export_video(replay, path, *, fps=24, speed=1., views=False, hide_actual=Fal
         for time_s in times:
             for i, axis in enumerate(axes):
                 draw(axis, replay, time_s, top=bool(i), hide_actual=hide_actual)
+            if panel is not None:
+                draw_thrust(panel, replay, time_s)
             canvas.draw()
             writer.send(np.asarray(canvas.buffer_rgba()))
         writer.close()
@@ -163,19 +200,94 @@ def export_video(replay, path, *, fps=24, speed=1., views=False, hide_actual=Fal
     return times
 
 
-def _latest():
-    candidates = sorted(Path("runs").rglob("config.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for path in candidates:
+def _latest(root=Path("runs")):
+    candidates = []
+    for path in root.rglob("config.json"):
         try:
-            open_archive(path.parent).require("replay")
-        except ValueError:
+            if any((parent / ".incomplete").exists() for parent in path.parents if parent.is_relative_to(root)):
+                continue
+            candidates.append((path.stat().st_mtime_ns, path))
+        except FileNotFoundError:
             continue
-        return path.parent
-    raise ValueError("no complete replay-capable archive under runs")
+    for _, path in sorted(candidates, reverse=True):
+        try:
+            return Replay(path.parent)
+        except (ValueError, OSError, KeyError, TypeError, IndexError):
+            continue
+    raise ValueError(f"no complete replay-capable archive under {root}")
+
+
+@dataclass(frozen=True)
+class ReplayOptions:
+    replay: Replay
+    window: bool
+    speed: float
+    fps: int
+    plots_dir: Path | None
+    video: Path | None
+    combined_video: Path | None
+
+
+def load_config(path):
+    path = Path(path).resolve()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("replay config must be an object")
+    paths = {}
+    for field in ("run_dir", "output_root", "plots_dir", "video", "combined_video"):
+        if field in data:
+            value = data.pop(field)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{field}: expected a nonempty path")
+            paths[field] = path.parent / Path(value).expanduser()
+    if ("run_dir" in paths) == ("output_root" in paths):
+        raise ValueError("specify exactly one of run_dir and output_root")
+    window = data.pop("window", True)
+    speed = data.pop("speed", 1.)
+    fps = data.pop("fps", 24)
+    if data:
+        raise ValueError(f"unknown replay field: {next(iter(data))}")
+    if type(window) is not bool:
+        raise ValueError("window must be boolean")
+    if type(speed) not in (float, int) or not np.isfinite(float(speed)) or speed <= 0:
+        raise ValueError("speed must be positive")
+    if type(fps) is not int or fps < 1:
+        raise ValueError("fps must be a positive integer")
+    if not window and len(paths) == 1:
+        raise ValueError("window disabled without an export")
+    for field in ("plots_dir", "video", "combined_video"):
+        if field in paths and paths[field].exists():
+            raise ValueError(f"{field}: output already exists: {paths[field]}")
+    for field in ("video", "combined_video"):
+        if field in paths and paths[field].suffix.lower() != ".mp4":
+            raise ValueError(f"{field} must end in .mp4")
+    if len(set(p.resolve() for p in paths.values())) != len(paths):
+        raise ValueError("input and export paths must be distinct")
+    replay = Replay(paths["run_dir"]) if "run_dir" in paths else _latest(paths["output_root"])
+    return ReplayOptions(replay, window, speed, fps, paths.get("plots_dir"),
+                         paths.get("video"), paths.get("combined_video"))
+
+
+def run_config(options):
+    replay = options.replay
+    print(f"Archive: {replay.directory}", flush=True)
+    if options.plots_dir:
+        from amphisim.visualization.plots import render_archive
+
+        options.plots_dir.parent.mkdir(parents=True, exist_ok=True)
+        render_archive(replay.directory, options.plots_dir)
+    for path in (options.video, options.combined_video):
+        if path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            export_video(replay, path, fps=options.fps, speed=options.speed,
+                         combined=path == options.combined_video)
+    if options.window:
+        play(replay, options.speed, False)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path)
     parser.add_argument("--run-dir", type=Path)
     parser.add_argument("--inspect-time", type=float)
     parser.add_argument("--export-mp4", type=Path)
@@ -186,13 +298,20 @@ def main(argv=None):
     parser.add_argument("--speed", type=float, default=1.)
     args = parser.parse_args(argv)
     try:
-        directory = args.run_dir if args.run_dir is not None else _latest()
+        if args.config is not None:
+            tokens = sys.argv[1:] if argv is None else argv
+            if len(tokens) != (1 if "=" in tokens[0] else 2):
+                raise ValueError("--config cannot be combined with other options")
+            run_config(load_config(args.config))
+            return 0
+        latest = _latest() if args.run_dir is None else None
+        directory = latest.directory if latest else args.run_dir
         if args.plots_dir is not None:
             from amphisim.visualization.plots import render_archive
             render_archive(directory, args.plots_dir)
         if args.plots_dir is not None and args.inspect_time is None and args.export_mp4 is None:
             return 0
-        replay = Replay(directory)
+        replay = latest or Replay(directory)
         if args.inspect_time is not None:
             print(replay.frame(args.inspect_time))
         if args.export_mp4 is not None:
@@ -210,38 +329,60 @@ def play(replay, speed, hide_actual):
 
     if not np.isfinite(speed) or speed <= 0:
         raise ValueError("speed must be positive")
-    fig = plt.figure()
+    fig = plt.figure(figsize=(9, 7))
+    fig.subplots_adjust(bottom=.21)
+    panel = fig.add_subplot(111)
     axis = fig.add_subplot(projection="3d")
     slider = Slider(fig.add_axes((.2, .08, .68, .03)), "Time", replay.time[0],
                     max(replay.time[-1], replay.time[0] + 1e-9), valinit=replay.time[0])
-    rate = Slider(fig.add_axes((.2, .035, .68, .03)), "Speed", .1, max(4., speed), valinit=speed)
+    rate = Slider(fig.add_axes((.2, .035, .68, .03)), "Speed", min(.1, speed), max(4., speed), valinit=speed)
     button = Button(fig.add_axes((.01, .06, .14, .055)), "Play/Pause")
+    switch = Button(fig.add_axes((.01, .125, .14, .05)), "Thrust [G]")
     timer = fig.canvas.new_timer(interval=40)
     playing = False
-    top, follow, section, perspective = False, True, False, True
-    fig.suptitle("Space play/pause · C first crossing · T top · F follow · S section · P projection", fontsize=9)
+    last_tick = monotonic()
+    top, thrust, section, perspective = False, False, False, True
+    fig.suptitle("Space play/pause · C first crossing · T top · G thrust · S section · P projection", fontsize=9)
 
     def redraw(value):
-        draw(axis, replay, min(value, replay.time[-1]), top=top, follow=follow, hide_actual=hide_actual,
-             section=section, perspective=perspective)
+        time_s = min(value, replay.time[-1])
+        panel.set_visible(thrust)
+        axis.set_visible(not thrust)
+        if thrust:
+            draw_thrust(panel, replay, time_s)
+        else:
+            draw(axis, replay, time_s, top=top, hide_actual=hide_actual,
+                 section=section, perspective=perspective)
         fig.canvas.draw_idle()
 
+    def change_panel(_):
+        nonlocal thrust
+        thrust = not thrust
+        switch.label.set_text("3D [G]" if thrust else "Thrust [G]")
+        redraw(slider.val)
+
     def toggle(_):
-        nonlocal playing
+        nonlocal playing, last_tick
         playing = not playing
+        last_tick = monotonic()
 
     def tick():
+        nonlocal last_tick, playing
         if playing:
-            slider.set_val(min(replay.time[-1], slider.val + .04 * rate.val))
+            now = monotonic()
+            target = slider.val + (now - last_tick) * rate.val
+            last_tick = now
+            playing = target < replay.time[-1]
+            slider.set_val(min(replay.time[-1], target))
 
     def key(event):
-        nonlocal top, follow, section, perspective
+        nonlocal top, section, perspective
         if event.key == " ":
             toggle(event)
         elif event.key == "t":
             top = not top
-        elif event.key == "f":
-            follow = not follow
+        elif event.key == "g":
+            return change_panel(event)
         elif event.key == "s":
             section = not section
         elif event.key == "p":
@@ -255,6 +396,7 @@ def play(replay, speed, hide_actual):
 
     slider.on_changed(redraw)
     button.on_clicked(toggle)
+    switch.on_clicked(change_panel)
     fig.canvas.mpl_connect("key_press_event", key)
     timer.add_callback(tick)
     timer.start()

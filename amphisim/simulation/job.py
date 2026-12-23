@@ -101,7 +101,9 @@ def execute(options, *, resource_root: Path, cancelled, progress=None, render=No
         cli = {key: value for key, value in (
             ("dt", options.dt), ("duration", options.duration), ("initial-yaw-deg", options.initial_yaw_deg),
         ) if value is not None}
-        config = ScenarioResolver(resource_root).resolve(options.scenario, cli, overrides)
+        config = ScenarioResolver(resource_root).resolve(
+            options.scenario, cli, overrides, water_surface=getattr(options, "water_surface", None)
+        )
         summary.update(scenario=config.snapshot()["scenario_id"], case=config.snapshot()["case"])
         prepared_start = perf_counter_ns()
         model = prepare(config, resource_root, plant_trial=plant_trial, **(model_options or {}))
@@ -111,7 +113,14 @@ def execute(options, *, resource_root: Path, cancelled, progress=None, render=No
         checkpoint = None if getattr(options, "resume", None) is None else load_checkpoint(options.resume)
         if checkpoint is not None:
             restore(model, checkpoint)
-        directory = reserve_output_dir(options.output_dir, _default_path(model))
+        output = options.output_dir
+        root = getattr(options, "output_root", None)
+        if root is not None:
+            from tempfile import mkdtemp
+
+            root.mkdir(parents=True, exist_ok=True)
+            output = mkdtemp(prefix=f"{options.scenario}_", dir=root.resolve())
+        directory = reserve_output_dir(output, _default_path(model))
     except (ValueError, OSError) as error:
         return 2, {**summary, "status": "parameter_error", "error": str(error), "error_type": type(error).__name__, "io_error": isinstance(error, OSError)}
 

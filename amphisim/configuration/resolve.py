@@ -65,7 +65,7 @@ class ScenarioResolver:
 
     def resolve(
         self, scenario_id: str = "hover", cli_options: dict | None = None,
-        overrides: dict | None = None,
+        overrides: dict | None = None, *, water_surface=None,
     ) -> ResolvedConfig:
         sources = {}
         origins = {}
@@ -139,6 +139,14 @@ class ScenarioResolver:
         merge(resources.setdefault("controller", {}), controller, sources, origins["controller"], "controller")
 
         environment = resources["environment"]
+        if water_surface is not None:
+            validate_shape(water_surface, ENVIRONMENT["water_surface"], "environment.water_surface", fail, partial=True)
+            if "seed" in water_surface and "wave_seed" in scenario:
+                if "wave_seed" in patch:
+                    fail("scenario.wave_seed", "conflicts with water_surface.seed")
+                merge(scenario, {"wave_seed": water_surface["seed"]}, sources, "overrides", "scenario")
+            merge(environment["water_surface"], water_surface, sources, "overrides", "environment.water_surface")
+            validate_shape(environment, ENVIRONMENT, "environment", fail)
         validate_environment(environment, fail)
         validate_scenario(scenario, environment, fail)
         validate_references(resources["vehicle"], resources["propulsion"], fail)
@@ -180,6 +188,8 @@ class ScenarioResolver:
             "sources": sources, "inactive": inactive,
             "requested": {"scenario_id": scenario_id, "overrides": patch, "cli_options": cli},
         }
+        if water_surface:
+            snapshot["requested"]["water_surface"] = water_surface
         return ResolvedConfig(self.resource_root, json.dumps(snapshot, allow_nan=False, sort_keys=True))
 
     @staticmethod

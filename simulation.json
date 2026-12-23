@@ -1,0 +1,8 @@
+{
+  "scenario": "still_exit",
+  "environment": "still_water",
+  "water_surface": {"mode": "still"},
+  "timing": {"dt_s": 0.001, "control_period_s": 0.001, "duration_s": 10.0},
+  "recording": {"level": "full", "plots": false},
+  "output_root": "runs/json"
+}

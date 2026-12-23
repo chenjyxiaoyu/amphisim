@@ -21,9 +21,26 @@ class _ArgumentParser(argparse.ArgumentParser):
         raise ValueError(message)
 
 
+def load_run(options):
+    path = options.config.resolve()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("simulation config must be an object")
+    for field in ("scenario", "output_root"):
+        if not isinstance(data.get(field), str) or not data[field].strip():
+            raise ValueError(f"{field}: expected nonempty string")
+    options.scenario = data.pop("scenario")
+    options.output_root = path.parent / Path(data.pop("output_root")).expanduser()
+    options.water_surface = data.pop("water_surface", {})
+    if not isinstance(options.water_surface, dict):
+        raise ValueError("water_surface: expected object")
+    options.overrides = data
+
+
 def main(argv=None) -> int:
     parser = _ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", default="hover")
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--scenario")
     parser.add_argument("--dt", type=float)
     parser.add_argument("--duration", type=float)
     parser.add_argument("--initial-yaw-deg", type=float)
@@ -32,7 +49,13 @@ def main(argv=None) -> int:
     parser.add_argument("--resume", type=Path)
     try:
         options = parser.parse_args(argv)
-    except ValueError as error:
+        if options.config is not None:
+            if any(v is not None for k, v in vars(options).items() if k != "config"):
+                raise ValueError("--config cannot be combined with other options")
+            load_run(options)
+        elif options.scenario is None:
+            options.scenario = "hover"
+    except (ValueError, OSError) as error:
         print(json.dumps({"scenario": None, "case": None, "output_dir": None, "passed": False,
                           "checks": {}, "crossings": {}, "status": "parameter_error", "error": str(error)}))
         return 2
