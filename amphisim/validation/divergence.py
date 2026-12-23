@@ -75,17 +75,30 @@ def rotor_results(histories, reports, ids, sampling):
                 explanation = "Counts change with sampling on a fixed trajectory."
             else:
                 explanation = "Counts agree at all tested resolutions and phases."
-            final = [report["checks"]["stable_final_second"] and
+            final = [report["checks"].get("stable_final_second", True) and
                      bool(np.all(h[f"height_{surface}_m"][h["t"] >= 9, j] > 0))
                      for report, h in zip(reports, histories)]
             stable = all(row["comparison"] and all(v and v["stable"] for v in row["comparison"].values())
                          for row in rows)
+            times = [value for sequence in sequences for value in sequence.values()]
+            coverage = all(lo <= value - .1 and value + .1 <= hi for value in times)
+            expanded = None
+            if not coverage:
+                bounds = (min(lo, min(times)-.1), max(hi, max(times)+.1))
+                center = sum(bounds)/2
+                half = (bounds[1]-bounds[0])/2
+                expanded = dict(bounds_s=bounds, impulses={
+                    field: investigate(*(impulse(h["t"], h[field][:, j], center, half) for h in histories),
+                                       field, .02) for field in ("T", "Q")})
             results.append(dict(rotor=rotor, surface=surface, entries=counts, critical=critical,
                                 sampling_counts=counts_by_mode, interpretation=explanation,
-                                grazing=grazing, final_exit=final, final_exit_stable=all(final),
+                                grazing=grazing, final_exit=final, final_exit_stable=all(final) and any(
+                                    key[0] == "exit" for key in sequences[0]) and any(
+                                    key[0] == "exit" for key in sequences[1]),
                                 event_impulses="undetermined" if critical or not rows else
                                 "stable" if stable else "investigate", events=rows,
-                                common_window_s=COMMON, common_impulses=common))
+                                common_window_s=COMMON, common_impulses=common,
+                                common_covers_event_windows=coverage, expanded_window=expanded))
     return results
 
 

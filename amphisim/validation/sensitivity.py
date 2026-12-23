@@ -8,10 +8,10 @@ from types import SimpleNamespace
 from amphisim.simulation.job import execute
 
 
-def run_trial(scenario, inputs, output, request=None, overrides=None):
+def run_trial(scenario, inputs, output, request=None, overrides=None, *, model_options=None):
     options = SimpleNamespace(scenario=scenario, output_dir=str(output), overrides=overrides,
                               config_overrides=None, dt=None, duration=None, initial_yaw_deg=None)
-    return execute(options, resource_root=inputs, cancelled=lambda: False, plant_trial=request)
+    return execute(options, resource_root=inputs, cancelled=lambda: False, plant_trial=request, model_options=model_options)
 
 
 def main():

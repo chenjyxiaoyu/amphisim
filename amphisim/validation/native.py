@@ -105,7 +105,7 @@ def capture(inputs, directory, dt, historical):
     if result.status == "complete":
         acceptance = result.report.acceptance
         report.update(metrics=metrics(h, acceptance, ids, "exit"), checks=acceptance["checks"],
-                      stability=acceptance["stability"])
+                      stability=acceptance["stability"], domains=acceptance.get("domains", {}))
         path = historical / f"case-{dt}-0.01-1-1.json"
         report.update(historical_check(report, path))
     _write(directory / "report.json", report)
