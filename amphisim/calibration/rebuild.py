@@ -14,12 +14,13 @@ import numpy as np
 from amphisim.calibration.build_tables import (
     TABLE_ID, MEDIA, fingerprint, specification, load_reference_calibration, verify_cache,
 )
+from amphisim.calibration.station_audit import recheck
 from amphisim.propeller.bemt import Blade, solve
 from amphisim.propeller.model import PropellerParams
 from amphisim.propeller.static_map import StaticTable
 
 
-def solve_nodes(spec, rpm):
+def solve_nodes(spec, rpm, *, audit=True):
     params = PropellerParams(**spec["geometry"])
     rpm = np.asarray(rpm,dtype=float)
     count = len(rpm)
@@ -35,6 +36,9 @@ def solve_nodes(spec, rpm):
             loads[medium_index,i],loads[medium_index+2,i] = t,q
             residuals[medium_index,i] = np.stack([rt,rq],axis=-1)
             induced[medium_index,i] = np.stack([a,w],axis=-1)
+        if audit and indices.size:
+            residuals[medium_index, indices] = recheck(
+                spec, medium, rpm[indices], induced[medium_index, indices])
     return loads,residuals,induced
 
 
@@ -47,7 +51,8 @@ def failures(spec,rpm,residuals,induced):
         a,w = induced[m,k,j]
         speed = rpm[k]*np.pi/30
         upper = .5*speed*blade.r[j]
-        yield {"medium":MEDIA[m],"rpm":float(rpm[k]),"station_zero_based":int(j),
+        yield {"id": TABLE_ID, "stop":"iteration_limit", "classification":
+               "constraint_suspected" if np.isclose(w,upper) else "undetermined", "medium":MEDIA[m],"rpm":float(rpm[k]),"station_zero_based":int(j),
                "r_over_R":float(blade.r[j]/blade.radius),"rt":float(rt),"rq":float(rq),
                "a_mps":float(a),"w_mps":float(w),"a_bounds_mps":[1e-4*speed*blade.radius,speed*blade.r[j]],
                "w_bounds_mps":[0.,upper],"reason":"swirl_upper_bound" if np.isclose(w,upper)
@@ -59,6 +64,67 @@ def interpolated_errors(grid, columns, speeds, direct):
     delta = abs(estimates-direct)
     limits = np.array([1e-4,1e-4,1e-6,1e-6])[:,None]+.005*abs(direct)
     return delta, np.any(delta>limits,axis=0)
+
+
+def qualify(spec, original, report):
+    """Run only after all original nodes pass. Never reuse design probes for holdout."""
+    grid = np.unique(np.r_[original.rpm_grid, np.arange(0,501,10)])
+    used = set(grid)
+    report["refinement"] = []
+
+    def checked(speeds, gate):
+        report["checking"] = gate
+        values, residuals, state = solve_nodes(spec,speeds)
+        bad = list(failures(spec,speeds,residuals,state))
+        if bad:
+            report["refined_grid_failures"] = bad
+            raise ValueError(f"{len(bad)} invalid stations in {gate}")
+        if not np.isfinite(values).all() or (values < 0).any():
+            raise ValueError(f"invalid loads in {gate}")
+        return values, residuals
+
+    for iteration in range(12):
+        columns, res = checked(grid, "refined_nodes")
+        table = StaticTable(grid, columns[:2], columns[2:])
+        probes = (grid[:-1,None]+np.diff(grid)[:,None]*[.25,.5,.75]).ravel()
+        used.update(probes)
+        values, _ = checked(probes, "refinement_probes")
+        err,out = interpolated_errors(grid,columns,probes,values)
+        report["refinement"].append(dict(nodes=len(grid),max_abs_TQ=err.max(axis=1).tolist(),
+                                         exceeded_rpm=probes[out].tolist()))
+        if not out.any():
+            break
+        grid = np.unique(np.r_[grid,probes[out]])
+    else:
+        raise ValueError("grid refinement limit")
+    report["last_passed"] = "refinement"
+    report["locked_grid_sha256"] = fingerprint(grid.tolist())
+    rng = np.random.default_rng(52)
+    intervals = np.array([[0.,1.],[119.,120.],[120.,121.],[39999.,40000.]])
+    edges = [next(x for x in rng.uniform(left,right,100) if x not in used) for left,right in intervals]
+    holdout = np.unique(np.r_[edges,119.887778,120.12345,rng.uniform(.01,39999.99,64)])
+    holdout = holdout[~np.isin(holdout,list(used))]
+    validation = report["holdout"] = dict(rpm=holdout.tolist(), inverse=[])
+    direct, _ = checked(holdout,"holdout_residuals")
+    report["last_passed"] = "holdout_residuals"
+    report["checking"] = "interpolation"
+    err, exceeded = interpolated_errors(grid,columns,holdout,direct)
+    validation.update(max_abs_TQ=err.max(axis=1).tolist(), abs_TQ=err.tolist(),
+                      tolerance_exceeded_rpm=holdout[exceeded].tolist())
+    if exceeded.any():
+        raise ValueError("independent interpolation error")
+    report["last_passed"] = "interpolation"
+    for i,medium in enumerate(MEDIA):
+        inverse, _ = table.inverse(direct[i],np.full(len(holdout),bool(i)))
+        returned, _ = checked(inverse,"inverse")
+        error = returned[i]-direct[i]
+        validation["inverse"].append(dict(medium=medium, rpm_delta=(inverse-holdout).tolist(),
+            thrust_backsubstitution_delta_N=error.tolist(), max_rpm_difference=float(max(abs(inverse-holdout))),
+            max_thrust_backsubstitution_N=float(max(abs(error)))))
+        if np.any(abs(error)>1e-4+.005*abs(direct[i])):
+            raise ValueError("independent inverse error")
+    report.pop("checking")
+    return table, res
 
 
 def rebuild(root, output, *, geometry_csv=None, iterations=None):
@@ -98,50 +164,23 @@ def rebuild(root, output, *, geometry_csv=None, iterations=None):
     report["same_grid_max_station_residual"] = dict(zip(MEDIA,abs(res).sum(axis=-1).max(axis=(1,2)).tolist()))
     report["fixed_table"]["comparison_valid_as_converged_solution"] = not failed
     np.savez_compressed(output/"original_grid_diagnostics.npz",rpm=grid,loads=base,residuals=res,induced=induced)
-    grid = np.unique(np.r_[grid,np.arange(0,501,10)])
-    for iteration in range(12):
-        columns,res,induced = solve_nodes(spec,grid)
-        failed = list(failures(spec,grid,res,induced))
+    report.update(checked_nonzero=int(2*(len(grid)-1)*spec["stations"]),
+                  holdout=None, refined_grid_failures=None, last_passed="original_grid_evaluated",
+                  failed_gate=None, eligible_for_11=False)
+    try:
+        original = StaticTable(grid,base[:2],base[2:])
+        report["last_passed"] = "original_table_structure"
         if failed:
-            break
-        probes = (grid[:-1,None]+np.diff(grid)[:,None]*[.25,.5,.75]).ravel()
-        values,pr,pi = solve_nodes(spec,probes)
-        failed = list(failures(spec,probes,pr,pi))
-        if failed:
-            break
-        _,out = interpolated_errors(grid,columns,probes,values)
-        if not out.any():
-            break
-        if iteration == 11:
-            failed = [{"reason":"grid_refinement_limit","rpm":float(probes[out][0])}]
-            break
-        grid = np.unique(np.r_[grid,probes[out]])
-    report["refined_grid_failures"] = failed
-    holdout = np.r_[119.887778,120.12345,np.random.default_rng(52).uniform(.01,39999.99,64)]
-    holdout = holdout[~np.isin(holdout,grid)]
-    direct,hr,hi = solve_nodes(spec,holdout)
-    invalid = list(failures(spec,holdout,hr,hi))
-    validation = {"rpm":holdout.tolist(), "station_failures":invalid, "max_abs_TQ":None,
-                  "tolerance_exceeded_rpm":None, "inverse":[], "accuracy_status":"unavailable_unverified_nodes"}
-    report["holdout"] = validation
-    valid_inverse = not failed and not invalid
-    if valid_inverse:
-        err,exceeded = interpolated_errors(grid,columns,holdout,direct)
-        validation.update(max_abs_TQ=err.max(axis=1).tolist(), tolerance_exceeded_rpm=holdout[exceeded].tolist())
-        valid_inverse = not exceeded.any()
-        validation["accuracy_status"] = "passed" if valid_inverse else "interpolation_failed"
-    for i,medium in enumerate(MEDIA if valid_inverse else ()):
-        inverse = np.interp(direct[i],columns[i],grid)
-        returned,rr,ri = solve_nodes(spec,inverse)
-        back_failures = list(failures(spec,inverse,rr,ri))
-        invalid.extend(back_failures)
-        if back_failures or np.any(abs(returned[i]-direct[i]) > 1e-4+.005*abs(direct[i])):
-            valid_inverse = False
-            validation["accuracy_status"] = "inverse_validation_failed"
-        report["holdout"]["inverse"].append({"medium":medium,"max_rpm_difference":float(max(abs(inverse-holdout))),
-                                             "max_thrust_backsubstitution_N":float(max(abs(returned[i]-direct[i])))})
-    if valid_inverse:
-        table = StaticTable(grid,columns[:2],columns[2:])
+            report["failed_gate"] = "original_residuals"
+        else:
+            report["last_passed"] = "original_residuals"
+            table, res = qualify(spec, original, report)
+    except ValueError as error:
+        report["failed_gate"] = report.get("checking", "original_table_structure")
+        report["error"] = str(error)
+    if report["failed_gate"] is None:
+        grid = table.rpm_grid
+        report.update(eligible_for_11=True, last_passed="inverse")
         with TemporaryDirectory(dir=output) as tmp:
             staged = Path(tmp)/TABLE_ID
             staged.mkdir()

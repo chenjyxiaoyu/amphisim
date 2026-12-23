@@ -149,7 +149,7 @@ def fingerprint(payload):
 def specification(prop, env):
     return {"algorithm":VERSION,"polar":"static_low_order_v1","precision":"float64","geometry":prop["params"],
             "iterations":prop["bemt"]["iterations"],"tolerance":prop["bemt"]["tolerance"],
-            "stations":prop["bemt"]["stations"],"grid_strategy":"401_then_low_and_adaptive_quarters_v1",
+            "stations":prop["bemt"]["stations"],"grid_strategy":"401_independent_low_adaptive_holdout_v2",
             "fluids":{m:[env[m+"_density_kg_m3"],env[m+"_viscosity_Pas"]] for m in MEDIA}}
 
 

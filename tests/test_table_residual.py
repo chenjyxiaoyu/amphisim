@@ -83,3 +83,54 @@ class ResidualTest(unittest.TestCase):
         torque_on_thrust_root = rq[rows, cols] + fraction * (rq[rows, cols+1] - rq[rows, cols])
         self.assertEqual(rows[torque_on_thrust_root.argmin()], len(swirl)-1)
         self.assertGreater(torque_on_thrust_root.min(), .016)
+
+    def test_independent_root_scan(self):
+        from amphisim.calibration.station_scan import scan
+        row, field = scan(self.spec, "water", 120., 0)
+        self.assertEqual(field["rt"].shape, (513, 1025))
+        self.assertGreater(row["min_abs_rq_on_rt_zero"], .016)
+        self.assertGreater(row["grid_min_l1"], 1e-5)
+        self.assertEqual(row["classification"], "constraint_suspected")
+        self.assertLess(row["max_recheck_delta"], 1e-12)
+
+    def test_original_station_failure_blocks_refinement_and_publication(self):
+        from amphisim.calibration.rebuild import rebuild, TABLE_ID
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            report = rebuild(Path(__file__).resolve().parents[1], target, iterations=0)
+            self.assertEqual(report["failed_gate"], "original_residuals")
+            self.assertEqual(report["checked_nonzero"], 48800)
+            self.assertIsNone(report["holdout"])
+            self.assertFalse((target/TABLE_ID).exists())
+            self.assertTrue((target/"build_report.json").exists())
+
+    def test_qualification_positive_path_on_analytic_fixture(self):
+        from unittest.mock import patch
+        from amphisim.calibration.rebuild import qualify
+        from amphisim.propeller.static_map import StaticTable
+        # Synthetic monotone loads isolate gate logic from actual failed BEMT nodes.
+        calls = []
+        def analytic(spec, rpm):
+            calls.append(rpm.copy())
+            t = (rpm/1000)**2
+            state = np.zeros((2,len(rpm),61,2))
+            return np.array([t,2*t,t/100,t/50]), state, state
+        rpm = np.arange(401)*100.
+        columns, _, _ = analytic(self.spec,rpm)
+        report = {}
+        with patch("amphisim.calibration.rebuild.solve_nodes",side_effect=analytic):
+            table, _ = qualify(self.spec,StaticTable(rpm,columns[:2],columns[2:]),report)
+        holdout = report["holdout"]
+        self.assertGreater(len(table.rpm_grid),446)
+        self.assertFalse(np.isin(holdout["rpm"], np.concatenate(calls[:-3])).any())
+        self.assertLess(min(holdout["rpm"]),1.)
+        self.assertGreater(max(holdout["rpm"]),39999.)
+        self.assertIn(119.887778,holdout["rpm"])
+        self.assertEqual(len(holdout["inverse"]),2)
+        self.assertEqual(holdout["tolerance_exceeded_rpm"],[])
+
+    def test_strict_residual_threshold(self):
+        state = np.zeros((2,1,61,2))
+        res = np.zeros_like(state)
+        res[1,0,0,0] = 1e-5
+        self.assertEqual(len(list(failures(self.spec,[100],res,state))),1)
