@@ -32,6 +32,12 @@ def apply_trial(request, prop, bus, source):
     if not isinstance(factor, str) or not valid_multiplier:
         raise ValueError("expected a named factor and a finite positive multiplier")
     motor, battery = bus.motor_params[0], bus.battery
+    if factor == "voltage_and_esc_gain":
+        records = []
+        for name in ("open_circuit_voltage_V", "esc_gain"):
+            prop, bus, source, record = apply_trial(dict(factor=name, multiplier=multiplier), prop, bus, source)
+            records.append(record)
+        return prop, bus, source, dict(request, components=records)
     if factor in _MOTOR_FIELDS or factor in _BATTERY_FIELDS:
         is_motor = factor in _MOTOR_FIELDS
         base = getattr(motor if is_motor else battery, factor)
