@@ -1,0 +1,80 @@
+"""Check frozen whole-archive regressions and the main workload interval ledger."""
+
+import argparse
+from pathlib import Path
+
+from amphisim.configuration.resolve import ScenarioResolver
+from amphisim.results.reader import open_archive
+from amphisim.results.six_dof import json_ready
+from amphisim.simulation.build import prepare
+from amphisim.validation.benchmarks import _digest, _run_case
+from amphisim.validation.cases import BENCHMARK_CASE
+from amphisim.validation.drive_energy import audit_energy
+from amphisim.validation.native import verify_inputs
+from amphisim.validation.paired_trials import write
+from amphisim.validation.performance_baseline import archived_model, read_json
+from amphisim.validation.speedup import verify
+
+
+REGRESSIONS = ("still_exit", "travel_exit", "dynamic_wake_exit", "sectional_exit")
+
+
+def run(freeze_path, performance, output):
+    """Compare newly executed cases with immutable references after formal timing."""
+    freeze_path, performance, output = (Path(path).resolve() for path in (freeze_path, performance, output))
+    freeze_digest = _digest(freeze_path)
+    summary = read_json(performance / "summary.json")
+    if freeze_digest != summary["freeze_sha256"]:
+        raise ValueError("regression and performance runs require the same freeze")
+    freeze = read_json(freeze_path)
+    inputs = Path(freeze["input_root"])
+    verify_inputs(inputs, freeze["input_sha256"])
+    output.mkdir(parents=True, exist_ok=False)
+    records = []
+    for case in REGRESSIONS:
+        spec = freeze["cases"][case]
+        base = Path(spec["archive"])
+        verify_inputs(base, spec["archive_files"])
+        target = output / case
+        target.mkdir()
+        result = _run_case(case, inputs, target)
+        archive = target / "archive"
+        config = read_json(archive / "config.json")
+        if (not result["passed"] or config["status"] != "complete" or
+                archived_model(config) != spec["model"] or
+                _digest(archive / "initial_checkpoint.json") != spec["archive_files"]["initial_checkpoint.json"]):
+            raise ValueError(f"{case}: task, model, or checkpoint drift")
+        verify(base, archive, target)
+        records.append({"case": case, "archive": str(archive),
+                        "model_digest": spec["model"]["model_digest"],
+                        "history_members": len(spec["channels"]),
+                        "wake_members": len(spec["wake_channels"] or []), "exact": True})
+        write(output / "regressions.json", records)
+
+    spec = freeze["cases"][BENCHMARK_CASE]
+    row = next(row for row in read_json(performance / "measurements.json")
+               if row["round"] == 1 and row["commit"] == summary["candidate"] and row["case"] == BENCHMARK_CASE)
+    candidate = performance / row["path"] / "archive"
+    reference = Path(spec["archive"])
+    verify_inputs(reference, spec["archive_files"])
+    verify(reference, candidate, output)
+    config = ScenarioResolver(inputs).resolve(spec["scenario"], overrides=spec["overrides"])
+    model = prepare(config, inputs)
+    if json_ready(model.manifest()) != spec["model"]:
+        raise ValueError("energy audit assembled a different model")
+    audit = audit_energy(open_archive(candidate).history, model.powertrain)
+    ledger = {name: audit[name] for name in ("status", "intervals", "channels")}
+    write(output / "energy.json", json_ready(ledger))
+    if audit["status"] != "passed":
+        raise ValueError("candidate failed the independent interval energy audit")
+    verify_inputs(inputs, freeze["input_sha256"])
+    if _digest(freeze_path) != freeze_digest:
+        raise ValueError("freeze changed during regression")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for argument in ("freeze", "performance", "output"):
+        parser.add_argument(argument, type=Path)
+    args = parser.parse_args()
+    run(args.freeze, args.performance, args.output)
