@@ -12,7 +12,7 @@ from zipfile import BadZipFile
 import numpy as np
 
 from amphisim.calibration.build_tables import (
-    TABLE_ID, MEDIA, fingerprint, specification, load_reference_calibration, verify_cache,
+    TABLE_ID, MEDIA, fingerprint, specification, specification_from_root, load_reference_calibration, verify_cache,
 )
 from amphisim.calibration.station_audit import recheck
 from amphisim.propeller.bemt import Blade, solve
@@ -44,7 +44,7 @@ def solve_nodes(spec, rpm, *, audit=True):
 
 def failures(spec,rpm,residuals,induced):
     defect = abs(residuals).sum(axis=-1)
-    bad = ~np.isfinite(defect) | (defect>=spec["tolerance"])
+    bad = ~np.isfinite(defect) | (defect>=min(1e-5,spec["tolerance"]))
     blade = Blade.from_params(PropellerParams(**spec["geometry"]),spec["stations"])
     for m,k,j in np.argwhere(bad):
         rt,rq = residuals[m,k,j]
@@ -128,9 +128,7 @@ def qualify(spec, original, report):
 
 
 def rebuild(root, output, *, geometry_csv=None, iterations=None):
-    prop = json.loads((root/"configs/propulsion/drive_7in.json").read_text())["propeller"]
-    env = json.loads((root/"configs/environments/still_water.json").read_text())
-    spec = specification(prop,env)
+    prop, env, spec = specification_from_root(root)
     if iterations is not None:
         spec["iterations"] = iterations
     output.mkdir(parents=True,exist_ok=True)
@@ -180,26 +178,30 @@ def rebuild(root, output, *, geometry_csv=None, iterations=None):
         report["error"] = str(error)
     if report["failed_gate"] is None:
         grid = table.rpm_grid
-        report.update(eligible_for_11=True, last_passed="inverse")
-        with TemporaryDirectory(dir=output) as tmp:
-            staged = Path(tmp)/TABLE_ID
-            staged.mkdir()
-            np.savez(staged/"table.npz",rpm=grid,thrust=table.thrust_N,torque=table.torque_Nm)
-            np.savez_compressed(staged/"station_residuals.npz",rpm=grid,residuals=res)
-            report.update(status="published",table_sha256=sha256((staged/"table.npz").read_bytes()).hexdigest(),
-                          residual_sha256=sha256((staged/"station_residuals.npz").read_bytes()).hexdigest())
-            (staged/"publication.json").write_text(json.dumps(report,allow_nan=False))
-            verify_cache(staged,spec)
-            if destination.exists():
-                previous = output/f"{TABLE_ID}.previous-{time_ns()}"
-                destination.rename(previous)
-                try:
+        report.update(last_passed="inverse", holdout_sha256=fingerprint(report["holdout"]))
+        try:
+            with TemporaryDirectory(dir=output) as tmp:
+                staged = Path(tmp)/TABLE_ID
+                staged.mkdir()
+                np.savez(staged/"table.npz",rpm=grid,thrust=table.thrust_N,torque=table.torque_Nm)
+                np.savez_compressed(staged/"station_residuals.npz",rpm=grid,residuals=res)
+                report.update(status="published", eligible_for_11=True, table_sha256=sha256((staged/"table.npz").read_bytes()).hexdigest(),
+                              residual_sha256=sha256((staged/"station_residuals.npz").read_bytes()).hexdigest())
+                (staged/"publication.json").write_text(json.dumps(report,allow_nan=False))
+                verify_cache(staged,spec)
+                if destination.exists():
+                    previous = output/f"{TABLE_ID}.previous-{time_ns()}"
+                    destination.rename(previous)
+                    try:
+                        staged.rename(destination)
+                    except OSError:
+                        previous.rename(destination)
+                        raise
+                else:
                     staged.rename(destination)
-                except OSError:
-                    previous.rename(destination)
-                    raise
-            else:
-                staged.rename(destination)
+        except (ValueError, OSError, KeyError, EOFError, BadZipFile) as error:
+            report.update(status="failed", eligible_for_11=False, failed_gate="publication",
+                          error=str(error))
     report["wall_s"] = perf_counter()-start
     report["system_comparison"] = "blocked_by_station_or_grid_validation" if report["status"]=="failed" else "requires_rebuilt_comparison"
     from amphisim.results.six_dof import json_ready

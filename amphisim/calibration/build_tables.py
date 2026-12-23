@@ -146,6 +146,12 @@ def fingerprint(payload):
     return sha256(json.dumps(payload,sort_keys=True,allow_nan=False).encode()).hexdigest()
 
 
+def specification_from_root(root):
+    prop = json.loads((root/"configs/propulsion/drive_7in.json").read_text())["propeller"]
+    env = json.loads((root/"configs/environments/still_water.json").read_text())
+    return prop, env, specification(prop, env)
+
+
 def specification(prop, env):
     return {"algorithm":VERSION,"polar":"static_low_order_v1","precision":"float64","geometry":prop["params"],
             "iterations":prop["bemt"]["iterations"],"tolerance":prop["bemt"]["tolerance"],
@@ -157,17 +163,28 @@ def verify_cache(directory,spec):
     report = json.loads((directory/"publication.json").read_text())
     path = directory/"table.npz"
     evidence = directory/"station_residuals.npz"
-    if (report["id"] != TABLE_ID or report.get("status") != "published" or report.get("spec") != spec
+    if (not isinstance(report, dict) or report.get("id") != TABLE_ID or report.get("status") != "published" or report.get("spec") != spec
         or report["spec_sha256"] != fingerprint(spec)
         or sha256(path.read_bytes()).hexdigest()!=report["table_sha256"]
         or sha256(evidence.read_bytes()).hexdigest()!=report["residual_sha256"]):
         raise ValueError("rebuilt table provenance mismatch")
+    holdout = report.get("holdout")
+    if (not isinstance(holdout, dict) or holdout.get("tolerance_exceeded_rpm") != []
+            or not holdout.get("rpm") or not isinstance(holdout.get("inverse"), list)
+            or [row.get("medium") for row in holdout["inverse"] if isinstance(row, dict)] != list(MEDIA)
+            or report.get("holdout_sha256") != fingerprint(holdout)):
+        raise ValueError("invalid qualification holdout")
+    if (report.get("eligible_for_11") is not True or report.get("failed_gate") is not None
+            or report.get("last_passed") != "inverse" or report.get("same_grid_failures") != []):
+        raise ValueError("missing qualification evidence")
     with np.load(path) as data, np.load(evidence) as validation:
         table = StaticTable(data["rpm"],data["thrust"],data["torque"])
         residuals = validation["residuals"]
-        if (table.rpm_grid[-1] != 40000 or not np.array_equal(validation["rpm"],table.rpm_grid) or
+        required = np.r_[np.arange(401)*100, np.arange(0,501,10)]
+        if (report.get("locked_grid_sha256") != fingerprint(table.rpm_grid.tolist())
+            or not np.isin(required, table.rpm_grid).all() or table.rpm_grid[-1] != 40000 or not np.array_equal(validation["rpm"],table.rpm_grid) or
             residuals.shape!=(2,len(table.rpm_grid),spec["stations"],2) or not np.isfinite(residuals).all()
-            or abs(residuals).sum(axis=-1).max()>=spec["tolerance"]):
+            or abs(residuals).sum(axis=-1).max()>=min(1e-5,spec["tolerance"])):
             raise ValueError("invalid station residual evidence")
     return table,report
 

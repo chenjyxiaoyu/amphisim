@@ -37,22 +37,33 @@ class ResidualTest(unittest.TestCase):
                 verify_cache(path,self.spec)
 
     def test_changed_payload_and_stale_geometry_cannot_be_reused(self):
-        from hashlib import sha256
-        from amphisim.calibration.rebuild import fingerprint, TABLE_ID
+        from unittest.mock import patch
+        from amphisim.calibration.rebuild import rebuild, TABLE_ID
 
-        with TemporaryDirectory() as tmp:
-            path = Path(tmp)
-            table, residuals = path/"table.npz", path/"station_residuals.npz"
-            rpm = np.array([0.,40000.])
-            np.savez(table,rpm=rpm,thrust=[[0.,1.],[0.,2.]],torque=[[0.,.1],[0.,.2]])
-            np.savez(residuals,rpm=rpm,residuals=np.zeros((2,2,61,2)))
-            metadata = {"id":TABLE_ID,"status":"published","spec":self.spec,
-                        "spec_sha256":fingerprint(self.spec),"table_sha256":sha256(table.read_bytes()).hexdigest(),
-                        "residual_sha256":sha256(residuals.read_bytes()).hexdigest()}
-            (path/"publication.json").write_text(json.dumps(metadata))
+        def analytic(spec, rpm):
+            state = np.zeros((2,len(rpm),61,2))
+            return np.array([rpm,2*rpm,rpm/10,rpm/5]), state, state
+
+        root = Path(__file__).resolve().parents[1]
+        with TemporaryDirectory() as tmp, patch("amphisim.calibration.rebuild.solve_nodes",side_effect=analytic):
+            target = Path(tmp)
+            path = target/TABLE_ID
+            with patch("amphisim.calibration.rebuild.verify_cache",side_effect=ValueError("damaged")):
+                rejected = rebuild(root,target)
+            self.assertFalse(path.exists())
+            self.assertFalse(rejected["eligible_for_11"])
+            self.assertEqual(json.loads((target/"build_report.json").read_text())["failed_gate"],"publication")
+            self.assertTrue(rebuild(root,target)["eligible_for_11"])
             self.assertEqual(verify_cache(path,self.spec)[0].rpm_grid[-1],40000.)
             with self.assertRaisesRegex(ValueError,"provenance"):
                 verify_cache(path,{**self.spec,"stations":62})
+            publication = path/"publication.json"
+            metadata = json.loads(publication.read_text())
+            metadata["holdout"]["rpm"] = [50.]
+            publication.write_text(json.dumps(metadata))
+            with self.assertRaisesRegex(ValueError,"holdout"):
+                verify_cache(path,self.spec)
+            table = path/"table.npz"
             table.write_bytes(table.read_bytes()+b"corrupt")
             with self.assertRaisesRegex(ValueError,"provenance"):
                 verify_cache(path,self.spec)

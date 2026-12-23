@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import least_squares
 
-from amphisim.calibration.build_tables import MEDIA, TABLE_ID, fingerprint, specification
+from amphisim.calibration.build_tables import MEDIA, TABLE_ID, fingerprint, specification_from_root
 from amphisim.calibration.rebuild import solve_nodes
 from amphisim.calibration.station_audit import balances, geometry
 
@@ -19,7 +19,8 @@ def scan(spec, medium, rpm, station):
         raise ValueError("expected positive rpm and valid zero-based station")
     speed = rpm*np.pi/30*blade.r[station]
     lo = 1e-4*blade.radius/blade.r[station]
-    x, y = np.linspace(lo, 1., 1025), np.linspace(0., .5, 513)
+    lower, upper = np.array([lo, 0.]), np.array([1., .5])
+    x, y = (np.linspace(a,b,n) for a,b,n in zip(lower,upper,(1025,513)))
 
     def residual(z):
         return np.array(balances(spec, blade, medium, rpm, station, *z))
@@ -33,7 +34,7 @@ def scan(spec, medium, rpm, station):
     roots = x[cols]+fraction*np.diff(x)[cols]
     torque = rq[rows, cols]+fraction*(rq[rows, cols+1]-rq[rows, cols])
     missing = np.setdiff1d(np.arange(len(y)), rows)
-    local = least_squares(residual, [x[i], y[j]], bounds=([lo, 0.], [1., .5]),
+    local = least_squares(residual, [x[i], y[j]], bounds=(lower, upper),
                           xtol=1e-13, ftol=1e-13, gtol=1e-13)
     _, original, induced = solve_nodes(spec, [rpm], audit=False)
     idx = (MEDIA.index(medium), 0, station)
@@ -44,8 +45,8 @@ def scan(spec, medium, rpm, station):
     def jacobian(step):
         columns = []
         for direction in np.eye(2):
-            left = np.maximum(z-step*direction, [lo, 0.])
-            right = np.minimum(z+step*direction, [1., .5])
+            left = np.maximum(z-step*direction, lower)
+            right = np.minimum(z+step*direction, upper)
             columns.append((residual(right)-residual(left))/np.linalg.norm(right-left))
         return np.column_stack(columns)
 
@@ -64,7 +65,7 @@ def scan(spec, medium, rpm, station):
         classification = "undetermined"
     report = dict(id=TABLE_ID, medium=medium, rpm=rpm, station_zero_based=station,
                   r_m=blade.r[station], local_speed_mps=speed,
-                  bounds_mps=[[lo*speed,speed],[0.,.5*speed]], induced_mps=induced[idx].tolist(),
+                  bounds_mps=(np.column_stack((lower,upper))*speed).tolist(), induced_mps=induced[idx].tolist(),
                   stop="tolerance" if converged else "iteration_limit",
                   solver_residual=original[idx].tolist(), independent=check.tolist(),
                   max_recheck_delta=delta, classification=classification,
@@ -78,17 +79,21 @@ def scan(spec, medium, rpm, station):
                         torque_on_root=torque, missing=missing)
 
 
-def diagnose(inputs, output, cases):
-    prop = json.loads((inputs/"configs/propulsion/drive_7in.json").read_text())["propeller"]
-    env = json.loads((inputs/"configs/environments/still_water.json").read_text())
-    spec = specification(prop, env)
+def diagnose(inputs, output, cases, build_report=None):
+    _, _, spec = specification_from_root(inputs)
+    if build_report is not None:
+        saved = json.loads(build_report.read_text())
+        spec["iterations"] = saved["spec"]["iterations"]
+        if (saved["id"] != TABLE_ID or saved["spec"] != spec
+                or saved["spec_sha256"] != fingerprint(spec)):
+            raise ValueError("build report and input identities disagree")
     output.mkdir(parents=True)
     blade = asdict(geometry(spec))
     np.savez(output/"geometry.npz", **blade)
     report = dict(spec=spec, spec_sha256=fingerprint(spec), cases=[])
     for medium, rpm, station in cases:
         row, field = scan(spec, medium, rpm, station)
-        row["field"] = f"{medium}-{rpm:g}-{station}.npz"
+        row["field"] = f"{medium}-{rpm:.17g}-{station}.npz"
         np.savez_compressed(output/row["field"], **field)
         report["cases"].append(row)
         print(row["field"], row["classification"], row["local_residual"], flush=True)
@@ -102,8 +107,9 @@ if __name__ == "__main__":
     parser.add_argument("--medium", choices=MEDIA)
     parser.add_argument("--rpm", type=float)
     parser.add_argument("--station", type=int)
+    parser.add_argument("--build-report", type=Path)
     args = parser.parse_args()
     cases = product([args.medium] if args.medium else MEDIA,
                     [args.rpm] if args.rpm is not None else [100.,120.,200.],
                     [args.station] if args.station is not None else [0,1])
-    diagnose(args.inputs, args.output, cases)
+    diagnose(args.inputs, args.output, cases, args.build_report)
