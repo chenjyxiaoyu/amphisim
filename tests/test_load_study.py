@@ -68,3 +68,33 @@ class LoadStudy(unittest.TestCase):
     def test_drive_limit_duration_edges(self):
         from amphisim.validation.drive_response import intervals
         np.testing.assert_allclose(intervals([True,False,True,True],.001),[[0,.001],[.002,.004]])
+
+    def test_coverage_requires_same_direction_and_both_coordinates(self):
+        from amphisim.validation.anchor_coverage import match
+        anchor = dict(rpm=100,up=.2,down=-.1)
+        events = [dict(rate=-.1,rpm=100),dict(rate=.2,rpm=115)]
+        self.assertFalse(match(events,anchor,"exit")["covered"])
+        self.assertTrue(match(events,anchor,"entry")["covered"])
+
+    def test_film_retention_before_release(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from amphisim.simulation.build import prepare_scenario
+        from amphisim.validation.film_study import run
+        from amphisim.validation.load_matrix import evaluate_pair
+        from amphisim.validation.paired_trials import write
+        root = Path(__file__).resolve().parents[1]
+        m = prepare_scenario(root,"still_exit",{}, {})
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            case = dict(file="a.npz",rpm=120.,up=.2,down=-.15)
+            evaluate_pair(m,120.,.2,-.15,p/case["file"])
+            write(p/"matrix.json",dict(cases=[case],nominal_rpm=120.,
+                  ids=m.geometry.rotor_ids,model=m.model_digest))
+            run(root,p,p/"study")
+            with np.load(p/"study/both.npz") as both:
+                self.assertTrue(both["film_retained"][0].all())
+                self.assertFalse(both["film_active"][0].any())
+                self.assertTrue(both["film_active"].any())
+            with np.load(p/"study/increments.npz") as delta:
+                self.assertLess(delta["Q_Nm_interaction"].min(),0.)

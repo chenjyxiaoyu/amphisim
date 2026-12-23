@@ -56,31 +56,35 @@ def evaluate_prescribed(
     history = []
     memory = None
     for k, (time, body, speed) in enumerate(zip(times, bodies, speeds, strict=True)):
-        points = kinematics(model.geometry, body)
-        disk_points, _ = grid.kinematics(points.R_WB, points.hub_W, points.hub_velocity_W, body.angular_velocity_B)
-        hub_surface = sample(surface, points.hub_W, time)
-        disk_surface = sample(surface, disk_points, time)
-        hub_h = hub_surface.clearances(points.hub_W)
-        disk_h = disk_surface.clearances(disk_points)
-        _, _, rate = clearance_rates(hub_surface, points.hub_velocity_W)
-        wetting = still_water_wetting(grid, points.R_WB, hub_h[2], disk_h[2], band)
-        directions = tuple(classify(
-            states[i], time_s=float(time), clearance_m=float(hub_h[2][i]),
-            clearance_rate_mps=float(rate[i]), wet_fraction=float(wetting.wet_fraction[i]),
-            min_local_m=float(wetting.sampled_min_clearance_m[i]), max_local_m=float(wetting.sampled_max_clearance_m[i]),
-            max_background_m=float(disk_h[0][i].max()),
-            rpm=float(speed[i]), radius_m=radius, band_m=band,
-        ) for i in range(len(ids)))
-        states = tuple(item.candidate for item in directions)
-        # Advance the outgoing candidate over the next interval; use the model dt at the final sample.
-        dt = times[k + 1] - time if k + 1 < times.size else model.clock.dt_s
-        loads = evaluate(
-            propeller, curve, speed, [state.reference_rpm or 0.0 for state in states],
-            [item.regime for item in directions], hub_h[2], dt, gravity_mps2=model.dry_body.gravity_mps2,
-            strategy=strategy, previous_weight=memory, memory_scale=memory_scale, coupled=coupled,
-            background_clearance_m=hub_h[0], ventilation=ventilation, disk_wet_fraction=wetting.wet_fraction,
-        )
-        memory = loads.next_weight
-        history.append(hub_h[2])
-        output.append(PrescribedSample(float(time), hub_surface, disk_surface, hub_h, wetting, directions, loads))
+        try:
+            points = kinematics(model.geometry, body)
+            disk_points, _ = grid.kinematics(points.R_WB, points.hub_W, points.hub_velocity_W, body.angular_velocity_B)
+            hub_surface = sample(surface, points.hub_W, time)
+            disk_surface = sample(surface, disk_points, time)
+            hub_h = hub_surface.clearances(points.hub_W)
+            disk_h = disk_surface.clearances(disk_points)
+            _, _, rate = clearance_rates(hub_surface, points.hub_velocity_W)
+            wetting = still_water_wetting(grid, points.R_WB, hub_h[2], disk_h[2], band)
+            directions = tuple(classify(
+                states[i], time_s=float(time), clearance_m=float(hub_h[2][i]),
+                clearance_rate_mps=float(rate[i]), wet_fraction=float(wetting.wet_fraction[i]),
+                min_local_m=float(wetting.sampled_min_clearance_m[i]), max_local_m=float(wetting.sampled_max_clearance_m[i]),
+                max_background_m=float(disk_h[0][i].max()),
+                rpm=float(speed[i]), radius_m=radius, band_m=band,
+            ) for i in range(len(ids)))
+            states = tuple(item.candidate for item in directions)
+            # Advance the outgoing candidate over the next interval; use the model dt at the final sample.
+            dt = times[k + 1] - time if k + 1 < times.size else model.clock.dt_s
+            loads = evaluate(
+                propeller, curve, speed, [state.reference_rpm or 0.0 for state in states],
+                [item.regime for item in directions], hub_h[2], dt, gravity_mps2=model.dry_body.gravity_mps2,
+                strategy=strategy, previous_weight=memory, memory_scale=memory_scale, coupled=coupled,
+                background_clearance_m=hub_h[0], ventilation=ventilation, disk_wet_fraction=wetting.wet_fraction,
+            )
+            memory = loads.next_weight
+            history.append(hub_h[2])
+            output.append(PrescribedSample(float(time), hub_surface, disk_surface, hub_h, wetting, directions, loads))
+        except (ValueError, ArithmeticError) as error:
+            end = times[min(k+1, times.size-1)]
+            raise ValueError(f"prescribed sample {k} [{time}, {end}] s: {error}") from error
     return tuple(output), detect_crossings(times, history, ids)

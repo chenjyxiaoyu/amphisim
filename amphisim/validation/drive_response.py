@@ -4,9 +4,8 @@ from pathlib import Path
 
 import numpy as np
 
-from amphisim.configuration import ScenarioResolver
 from amphisim.motor import advance
-from amphisim.simulation.build import prepare
+from amphisim.simulation.build import prepare_scenario
 from amphisim.simulation.initialize import initialize
 from amphisim.validation.paired_trials import DRIVE_FACTORS, write
 
@@ -39,8 +38,7 @@ def intervals(mask, dt):
 
 def run(inputs, replay, output):
     output.mkdir(parents=True)
-    cfg = ScenarioResolver(inputs).resolve("still_exit")
-    model = prepare(cfg,inputs)
+    model = prepare_scenario(inputs,"still_exit",{}, {})
     state, trim = initialize(model)
     dt = model.clock.dt_s
     n = 100
@@ -61,7 +59,7 @@ def run(inputs, replay, output):
             for scale in levels:
                 requests[f"{field}-{scale:g}"] = dict(factor=field, multiplier=scale)
     for name, request in requests.items():
-        variant = prepare(cfg,inputs,plant_trial=request)
+        variant = prepare_scenario(inputs,"still_exit",{}, {},plant_trial=request)
         out = response(variant,start,duty,load)
         traces[name] = out
         report["results"][name] = dict(sides=variant.manifest()["propulsion_sides"],
@@ -90,8 +88,7 @@ def run(inputs, replay, output):
     np.savez(output/"interaction.npz",**interaction)
     report["max_abs_interaction"] = {k:abs(v).max() for k,v in interaction.items()}
     np.savez(output/"inputs.npz",t=np.arange(len(load))*dt, start=start, duty=duty, load_Nm=load)
-    hover = ScenarioResolver(inputs).resolve("hover")
-    pure = prepare(hover,inputs)
+    pure = prepare_scenario(inputs,"hover",{}, {})
     air_state,_ = initialize(pure)
     def air(m):
         rpm = air_state.shaft_speed_radps*30/np.pi
@@ -99,7 +96,7 @@ def run(inputs, replay, output):
         return response(m,air_state.shaft_speed_radps,np.tile(air_state.duty,(n,1)),np.tile(q,(n,1)))
     base = air(pure)
     for field in ("thrust_water_N","torque_water_Nm"):
-        variant = prepare(hover,inputs,plant_trial=dict(factor=field,multiplier=.9))
+        variant = prepare_scenario(inputs,"hover",{}, {},plant_trial=dict(factor=field,multiplier=.9))
         for key,x in air(variant).items():
             np.testing.assert_array_equal(x,base[key])
     report["pure_air_controls_equal"] = True

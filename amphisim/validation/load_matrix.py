@@ -107,8 +107,12 @@ def evaluate_pair(model, speed, up, down, path):
                       reference=np.array([[d.candidate.reference_rpm for d in s.directions] for s in samples]),
                       deep=np.array([[d.candidate.reference_valid for d in s.directions] for s in samples]))
         for key, value in common.items():
-            np.testing.assert_array_equal(arrays.setdefault(key,value), value)
-        np.testing.assert_array_equal(common["h"][h == .005], .005)
+            mismatch = np.argwhere(arrays.setdefault(key,value) != value)
+            if mismatch.size:
+                k, i = mismatch[0]
+                raise ValueError(f"{law} {key} {ids[i]} mismatch at sample {k}, {t[k]} s")
+        for k in np.flatnonzero(h == .005):
+            np.testing.assert_array_equal(common["h"][k], .005, err_msg=f"{law} boundary at {t[k]} s")
         for name in ("T_N","Q_Nm","used","target","fr_outside","entry_outside","rpm_clipped"):
             arrays[law+"_"+name] = np.array([getattr(s.loads,name) for s in samples])
         result[law] = {}

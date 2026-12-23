@@ -282,10 +282,10 @@ class PreparedModel:
         return result
 
 
-def prepare_scenario(resources, scenario_id, cli_options, overrides) -> PreparedModel:
+def prepare_scenario(resources, scenario_id, cli_options, overrides, *, plant_trial=None) -> PreparedModel:
     """Resolve and bind a named scenario against the same resource snapshot."""
     config = ScenarioResolver(resources).resolve(scenario_id, cli_options, overrides)
-    return prepare(config, resources)
+    return prepare(config, resources, plant_trial=plant_trial)
 
 
 def prepare(

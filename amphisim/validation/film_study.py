@@ -7,7 +7,7 @@ import numpy as np
 
 from amphisim.propeller import near_water, blade_film
 from amphisim.simulation.build import prepare_scenario
-from amphisim.validation.load_matrix import exposure
+from amphisim.validation.load_matrix import exposure, trajectory
 from amphisim.validation.paired_trials import write
 
 
@@ -26,6 +26,13 @@ def run(inputs, directory, output):
     radius, band = prop.params.D/2, prop.params.band_m
     t, rpm, h, wet, weights = (a[k] for k in ("t","rpm","h","wet","edge_used"))
     np.testing.assert_array_equal(rpm,design["nominal_rpm"])
+    expected_t, expected_h, expected_rate = trajectory(radius, case["up"], case["down"])
+    np.testing.assert_array_equal(t, expected_t)
+    np.testing.assert_array_equal(a["rate_mps"], expected_rate)
+    np.testing.assert_allclose(h, np.broadcast_to(expected_h[:,None], h.shape), rtol=0, atol=1e-15)
+    np.testing.assert_array_equal(a["reference"], rpm)
+    np.testing.assert_array_equal(a["axis"], model.shaft_layout.axis_B)
+    np.testing.assert_array_equal(wet[0], 1.)
     air = prop.lookup(rpm,"air")
     for medium, mask in (("water",h == h.min()),("air",h == h.max())):
         pure = prop.lookup(rpm,medium)
@@ -52,9 +59,10 @@ def run(inputs, directory, output):
         values[label] = dict(T_N=T,Q_Nm=Q,J=np.array([f.inertia_kg_m2 for f in films]),
                              mass=np.array([f.mass_kg for f in films]))
         outside = near.height_clipped | near.loading_clipped
-        film_active = values[label]["mass"] > 0
+        retained = values[label]["mass"] > 0
+        film_active = (values[label]["J"] > 0) | (np.array([f.torque_Nm for f in films]) != 0)
         np.savez(output/(label+".npz"),t=t,near_active=near.applicable,near_outside=outside,
-                 film_active=film_active,**values[label])
+                 film_active=film_active,film_retained=retained,**values[label])
         report["cases"][label] = dict(
             near=exposure(t,design["ids"],T,Q,near.applicable,outside),
             film=exposure(t,design["ids"],T,Q,film_active,None))

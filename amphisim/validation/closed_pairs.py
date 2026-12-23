@@ -10,18 +10,25 @@ from amphisim.validation.native import verify_inputs
 from amphisim.validation.paired_trials import write
 from amphisim.validation.sensitivity import run_trial
 
-SCENES = ("still_exit","still_entry","spectrum_coupled_exit")
+ALTERNATE = {"still_exit":"linear", "still_entry":"linear", "spectrum_coupled_exit":"edge"}
+SCENES = tuple(ALTERNATE)
 CLOCKS = {"coarse":.001,"fine":.0005}
 VARIANTS = {"base":None,"strategy":None,**LOW}
 
 
-def resolution(a,b,c,d):
-    if None in (a,b,c,d):
+def resolution(coarse_base, coarse_variant, fine_base, fine_variant):
+    if None in (coarse_base, coarse_variant, fine_base, fine_variant):
         return dict(rank="unresolved",reason="missing")
-    x,y = b-a,d-c
-    limit = max(abs(c-a),abs(d-b))
-    rank = "unresolved" if x*y <= 0 or min(abs(x),abs(y)) <= limit else "positive" if y>0 else "negative"
-    return dict(coarse=x,fine=y,base_dt_delta=c-a,variant_dt_delta=d-b,threshold=limit,rank=rank)
+    coarse = coarse_variant - coarse_base
+    fine = fine_variant - fine_base
+    base_delta = fine_base - coarse_base
+    trial_delta = fine_variant - coarse_variant
+    limit = max(abs(base_delta), abs(trial_delta))
+    rank = "unresolved"
+    if coarse*fine > 0 and min(abs(coarse), abs(fine)) > limit:
+        rank = "positive" if fine > 0 else "negative"
+    return dict(coarse=coarse, fine=fine, base_dt_delta=base_delta,
+                variant_dt_delta=trial_delta, threshold=limit, rank=rank)
 
 
 def select(matrix):
@@ -41,10 +48,10 @@ def execute_case(inputs,output,scene,clock,name):
     path = output/f"{scene}-{clock}-{name}"
     overrides = dict(timing=dict(dt_s=CLOCKS[clock],control_period_s=.001),
                      recording=dict(level="trajectory",plots=False))
-    if scene == SCENES[-1]:
+    if scene == "spectrum_coupled_exit":
         overrides["model_versions"] = dict(wake_period_s=.001)
     if name == "strategy":
-        overrides["transition"] = dict(depth_law="edge" if scene == SCENES[-1] else "linear")
+        overrides["transition"] = dict(depth_law=ALTERNATE[scene])
     _, report = run_trial(scene,inputs,path,VARIANTS[name],overrides)
     print(path.name,report["status"],report["passed"],flush=True)
     if report["status"]=="parameter_error" or report.get("archive_failure"):
