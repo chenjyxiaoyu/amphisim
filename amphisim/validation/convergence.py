@@ -119,7 +119,7 @@ def compare(coarse, fine):
             **differences, "investigate":investigate}
 
 
-def run_case(inputs, dt, wake, grid_scale, disk_scale):
+def prepare_case(inputs, dt, wake, grid_scale=1, disk_scale=1):
     config = ScenarioResolver(inputs).resolve("spectrum_coupled_exit", {"dt":dt},
         {"timing":{"control_period_s":.002}, "model_versions":{"wake_period_s":wake}})
     model = prepare(config, inputs)
@@ -139,12 +139,17 @@ def run_case(inputs, dt, wake, grid_scale, disk_scale):
         digest = sha256(f"{model.model_digest}:{grid.dx}:{rings}:{sectors}".encode()).hexdigest()
         model = replace(model, wet_step=replace(wet, grid=disk, water=replace(water, grid=grid)),
                         model_digest=digest)
-    start = perf_counter()
-    result = simulate(model)
     settings = {"dt_s":dt, "wake_period_s":model.clock.wake_stride*dt,
                 "control_period_s":model.clock.control_period_s, "grid_dx_m":grid.dx,
                 "grid_cells":len(grid.axis), "grid_half_width_m":grid.dx*grid.half_cells, "rings":rings, "sectors":sectors, "model_digest":model.model_digest,
                 "tables":model.manifest()["propulsion_sides"], "waves":water.spectrum_snapshot()}
+    return model, settings
+
+
+def run_case(inputs, dt, wake, grid_scale, disk_scale):
+    model, settings = prepare_case(inputs, dt, wake, grid_scale, disk_scale)
+    start = perf_counter()
+    result = simulate(model)
     report = {"settings":settings,"status":result.status,"elapsed_s":perf_counter()-start,
               "rss_bytes":result.report.peak_rss_bytes,"failure":None if result.report.failure is None else asdict(result.report.failure)}
     if result.status == "complete":
