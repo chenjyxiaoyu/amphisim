@@ -7,6 +7,7 @@ import numpy as np
 
 from amphisim.configuration.resolve import ScenarioResolver
 from amphisim.propeller.static_map import blended_inverse
+from amphisim.results.domains import static_contribution_domains
 from amphisim.results.reader import open_archive
 from amphisim.results.six_dof import json_ready
 from amphisim.simulation.build import prepare
@@ -75,12 +76,23 @@ def run(freeze_path, performance, output):
     np.testing.assert_allclose(inverse_rpm, rpm, atol=1e-9, rtol=0)
     np.testing.assert_allclose(inverse_torque, torque, atol=1e-12, rtol=0)
     archive = open_archive(candidate)
+    history = archive.history
+    pure = [model.propeller_map.lookup(history["rpm"], medium) for medium in ("air", "water")]
+    loads = np.stack([np.stack((load.T_N, load.Q_Nm), axis=-1) for load in pure], axis=-2)
+    domains = static_contribution_domains(
+        history["t"], model.geometry.rotor_ids, history["rpm"], loads, history["weight_used"],
+        model.propeller_map.table.rpm_grid[[0, -1]],
+    )
     write(output / "lookup-and-domains.json", json_ready({
         "table_sha256": model.propeller_map.source_sha256,
         "interpolation": model.propeller_map.table.interpolation,
         "rpm": rpm, "weights_T_Q": weights, "thrust_N": thrust, "torque_Nm": torque,
         "inverse_rpm": inverse_rpm, "inverse_torque_Nm": inverse_torque,
         "domains": archive.assessment["domains"],
+        "calculated_grid_contributions": {
+            channel: {key: value for key, value in report.items() if key in ("requests", "effective")}
+            for channel, report in domains.items()
+        },
     }))
     audit = audit_energy(archive.history, model.powertrain)
     ledger = {name: audit[name] for name in ("status", "intervals", "channels")}
