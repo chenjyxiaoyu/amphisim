@@ -13,7 +13,7 @@ from amphisim.validation.drive_energy import audit_energy
 from amphisim.validation.native import verify_inputs
 from amphisim.validation.paired_trials import write
 from amphisim.validation.performance_baseline import archived_model, read_json
-from amphisim.validation.speedup import verify
+from amphisim.validation.speedup import members, verify
 
 
 REGRESSIONS = ("still_exit", "travel_exit", "dynamic_wake_exit", "sectional_exit")
@@ -67,6 +67,33 @@ def run(freeze_path, performance, output):
     write(output / "energy.json", json_ready(ledger))
     if audit["status"] != "passed":
         raise ValueError("candidate failed the independent interval energy audit")
+    historical_root = inputs.parent
+    historical_rows = {}
+    for case in (BENCHMARK_CASE, "spectrum_coupled_exit"):
+        old = historical_root / case / "archive"
+        current = Path(freeze["cases"][case]["archive"])
+        old_assessment = read_json(old / "assessment.json")
+        current_assessment = read_json(current / "assessment.json")
+        differences = {}
+        for filename in ("history.npz", "wake_grid.npz"):
+            before, after = members(old / filename), members(current / filename)
+            differences[filename] = {
+                "added": sorted(after.keys() - before.keys()),
+                "removed": sorted(before.keys() - after.keys()),
+                "changed_common": sorted(name for name in before.keys() & after.keys()
+                                         if before[name] != after[name]),
+            }
+        historical_rows[case] = {
+            "historical_archive": str(old),
+            "freeze_archive": str(current),
+            "members": differences,
+            "assessment_keys_changed": sorted(
+                key for key in old_assessment.keys() | current_assessment.keys()
+                if old_assessment.get(key) != current_assessment.get(key)
+            ),
+            "performance": read_json(historical_root / case / "case.json"),
+        }
+    write(output / "historical_task49.json", historical_rows)
     verify_inputs(inputs, freeze["input_sha256"])
     if _digest(freeze_path) != freeze_digest:
         raise ValueError("freeze changed during regression")
