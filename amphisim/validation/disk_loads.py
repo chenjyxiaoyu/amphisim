@@ -25,6 +25,8 @@ def run(root, output, memory=False):
         h = np.r_[h, extra]
     report = dict(model_digest=model.model_digest, scope="prescribed motion", cases={})
     reductions = {}
+    comparisons = {}
+    mirrored = {}
     for tilt in (0., .23, -.23):
         bodies = [BodyState([0, 0, z - model.geometry.hub_arm_B[0, 2]], [0, 0, dz],
                             [np.cos(tilt/2), np.sin(tilt/2), 0, 0], [0, 0, 0]) for z,dz in zip(h,v,strict=True)]
@@ -61,18 +63,71 @@ def run(root, output, memory=False):
             np.savez_compressed(output/(key+".npz"),t=times,
                 wet=np.array([s.disk_wetting.wet_fraction for s in samples]),
                 clearance=np.array([s.hub_clearance_m[2] for s in samples]), **loads)
+            if not memory and tilt != 0.:
+                if tilt > 0.:
+                    mirrored[i] = loads
+                elif weight != "legacy":
+                    arms = model.geometry.hub_arm_B
+                    reflection = arms * [1,-1,1]
+                    indices_mirror = np.argmin(np.linalg.norm(reflection[:,None]-arms[None,:],axis=2),axis=1)
+                    for name in ("T_N","Q_Nm","target"):
+                        np.testing.assert_allclose(loads[name],mirrored[i][name][:,indices_mirror],atol=1e-12)
             summaries = {name: dict(peak=abs(loads[name]).max(axis=0),
                               impulse=np.trapz(loads[name],times,axis=0),
                               wet_window_impulse=np.sum(.5*(loads[name][1:]+loads[name][:-1]) * np.diff(times)[:, None]
                                      * ((abs(h[indices][1:]) <= radius) & (abs(h[indices][:-1]) <= radius))[:, None],axis=0))
                         for name in ("T_N","Q_Nm")}
+            event_impulses = {}
+            for event in events:
+                col = model.geometry.rotor_ids.index(event.rotor_id)
+                a,b = event.time_s-.1,event.time_s+.1
+                if a < times[0] or b > times[-1]:
+                    continue
+                window = np.r_[a,times[(times > a) & (times < b)],b]
+                key_event = f"{event.rotor_id}.{len(event_impulses)}"
+                event_impulses[key_event] = {
+                    name: np.trapz(np.interp(window,times,loads[name][:,col]),window)
+                    for name in ("T_N","Q_Nm")
+                }
+            summaries["event_impulses"] = event_impulses
+            if memory:
+                compare_key = (tilt, str(memory_policy))
+                if stride == 1:
+                    comparisons[compare_key] = (times, loads, summaries)
+                else:
+                    fine_t, fine_loads, fine_summary = comparisons[compare_key]
+                    fine_indices = np.searchsorted(fine_t,times)
+                    summaries["fine_coarse_max_abs"] = {
+                        key: abs(values-fine_loads[key][fine_indices]).max(axis=0)
+                        for key,values in loads.items() if key != "next_weight"
+                    }
+                    summaries["fine_coarse_impulse_delta"] = {
+                        key: summaries[key]["impulse"]-fine_summary[key]["impulse"] for key in ("T_N","Q_Nm")
+                    }
+                    summaries["investigation"] = {}
+                    for key in ("T_N","Q_Nm"):
+                        fine = fine_summary[key]
+                        coarse = summaries[key]
+                        summaries["investigation"][key] = {
+                            metric: abs(coarse[metric]-fine[metric]) >
+                                np.maximum(1e-4 if key == "T_N" else 1e-6, rate*abs(fine[metric]))
+                            for metric,rate in (("peak",.05),("impulse",.02),("wet_window_impulse",.02))
+                        }
+                    for event in event_impulses.keys() & fine_summary["event_impulses"].keys():
+                        for name in ("T_N","Q_Nm"):
+                            fine_impulse=fine_summary["event_impulses"][event][name]
+                            delta=event_impulses[event][name]-fine_impulse
+                            summaries["investigation"][name][event] = abs(delta) > max(
+                                1e-4 if name == "T_N" else 1e-6,.02*abs(fine_impulse))
+            endpoint = {}
             if not memory:
                 for name in ("T_N","Q_Nm"):
                     for index,medium in ((0,"water"),(len(t)//2,"air"),(-1,"water")):
-                        if weight == "legacy" and tilt != 0:
-                            continue
-                        np.testing.assert_allclose(loads[name][index],
-                            getattr(model.propeller_map.lookup(rpm[0],medium),name),atol=1e-13)
+                        pure = getattr(model.propeller_map.lookup(rpm[0],medium),name)
+                        delta = loads[name][index] - pure
+                        endpoint[f"{name}.{index}"] = delta
+                        if weight != "legacy" or tilt == 0:
+                            np.testing.assert_allclose(delta,0,atol=1e-13)
                 previous = reductions.get((tilt,weight))
                 if previous is not None:
                     summaries["delta_from_coarser"] = {name:
@@ -80,7 +135,8 @@ def run(root, output, memory=False):
                         for name in ("T_N","Q_Nm")}
                 reductions[tilt,weight] = summaries
             report["cases"][key] = dict(weight=weight, grid=[rings,sectors], stride=stride,
-                                        memory=str(memory_policy), event_count=len(events), **summaries)
+                                        memory=str(memory_policy), event_count=len(events),
+                                        endpoints_from_pure=endpoint, **summaries)
     write(output/"report.json",report)
 
 

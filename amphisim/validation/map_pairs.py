@@ -70,7 +70,10 @@ def run(root, output):
             prop = model.propeller_map
             loads = np.stack([np.stack((p.T_N,p.Q_Nm),axis=-1) for p in
                               (prop.lookup(data["rpm"],"air"),prop.lookup(data["rpm"],"water"))],axis=-2)
-            weights = data.get("weight_used",np.zeros_like(loads[...,0,:]))
+            fallback = np.zeros_like(loads[...,0,:])
+            if model.wet_step is not None:
+                fallback.fill(np.nan)
+            weights = data.get("weight_used",fallback)
             domains = static_contribution_domains(data["t"],model.geometry.rotor_ids,data["rpm"],loads,
                                                    weights,[0,prop.table.rpm_grid[-1]])
             for row in domains.values():

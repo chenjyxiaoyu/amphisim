@@ -34,6 +34,12 @@ def run(root, output, archives=None):
         if roll == 0:
             fraction={"dry":0.,"half":.5,"full":1.}[name]
             np.testing.assert_allclose(wet.volume_m3,fraction*geometry.volume_m3,atol=1e-12)
+        if name == "half":
+            vertical_extent = np.sqrt(geometry.shape_B_m2[:,2,2])
+            shift = np.divide(3*geometry.shape_B_m2[:,:,2],8*vertical_extent[:,None],
+                              out=np.zeros_like(geometry.centers_B),where=vertical_extent[:,None]>0)
+            expected = geometry.centers_B-shift
+            np.testing.assert_allclose(wet.centroid_B[wet.valid],expected[wet.valid],atol=1e-12)
         buoyancy=distributed_terms(wet,ids,R,hull.water_density_kg_m3,model.dry_body.gravity_mps2)
         np.testing.assert_allclose(buoyancy.force_W[:,2],hull.water_density_kg_m3 *
                                    model.dry_body.gravity_mps2*wet.volume_m3,atol=1e-12)
@@ -101,6 +107,9 @@ def entry_refinement(model,section,output):
         if previous is not None:
             rows[str(dt)]["delta_peak_from_coarser"]=peak-previous[0]
             rows[str(dt)]["delta_impulse_from_coarser"]=impulse-previous[1]
+            floor=np.r_[np.full(3,1e-4),np.full(3,1e-6)]
+            rows[str(dt)]["peak_investigate"]=abs(peak-previous[0]) > np.maximum(floor,.05*abs(peak))
+            rows[str(dt)]["impulse_investigate"]=abs(impulse-previous[1]) > np.maximum(floor,.02*abs(impulse))
         previous=(peak,impulse)
         np.savez_compressed(output/f"entry-{dt:g}.npz",t=t,loads_and_residual=data)
     return rows

@@ -95,6 +95,7 @@ class PriorityCommandMap:
 
     coordinate: Callable = lambda value: value
     speed_from_coordinate: Callable = lambda value: value
+    coordinate_grid: np.ndarray | None = None
 
     def compute(self, demand, speed, weights):
         electrical = self.electrical
@@ -110,7 +111,7 @@ class PriorityCommandMap:
         actual_rpm = speed * (60 / tau)
         def interpolate(values, x, rows):
             return np.array([np.interp(value, nodes, row) for value, nodes, row in zip(values, x, rows, strict=True)])
-        grid = np.broadcast_to(self.coordinate(rpm_grid), thrust.shape)
+        grid = np.broadcast_to(rpm_grid if self.coordinate_grid is None else self.coordinate_grid, thrust.shape)
         actual_thrust = interpolate(self.coordinate(actual_rpm), grid, thrust)
         actual_torque = interpolate(self.coordinate(actual_rpm), grid, torque)
         yaw_slope = np.divide(actual_torque, actual_thrust, out=torque[:, -1] / thrust[:, -1], where=actual_thrust >= 1e-6)

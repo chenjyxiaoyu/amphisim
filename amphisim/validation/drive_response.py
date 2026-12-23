@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from amphisim.motor import BatteryParams, SharedBus, advance
+from amphisim.motor import BatteryParams, SharedBus, advance, advance_shaft
 from amphisim.simulation.build import prepare_scenario
 from amphisim.simulation.initialize import initialize
 from amphisim.validation.drive_energy import audit_energy
@@ -138,6 +138,12 @@ def run(inputs, replay, output):
         report["energy"][name] = {key: audit[key] for key in ("status","intervals","channels")}
         np.savez_compressed(output/(name+".energy.npz"),**raw)
         write(output/(name+".energy.json"),audit)
+    torque = np.array([.01,.02,.03,.04])
+    inertia = model.powertrain.shaft_inertia_kg_m2
+    result = advance_shaft(start,torque,np.zeros(4),inertia,dt,model.shaft_layout)
+    np.testing.assert_allclose(result.omega_next_radps,start+dt*torque/inertia,atol=1e-12)
+    report["constant_torque"] = dict(dt_s=dt,inertia_kg_m2=inertia,torque_Nm=torque,
+                                     initial_radps=start,next_radps=result.omega_next_radps)
     write(output/"drive.json",report)
 
 

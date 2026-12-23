@@ -445,7 +445,7 @@ def prepare(
             allocator = registry[("allocation", "bus_checked")](geometry, shaft_layout)
             priority_command = PriorityCommandMap(table.rpm_grid, table.thrust_N, table.torque_Nm,
                                                  electrical, allocator, attitude["speed_feedback"], scenario["crossing"] == "hover",
-                                                 table.coordinate, table.speed)
+                                                 table.coordinate, table.speed, table.coordinate_grid)
     if wet or pid is not None or priority is not None:
         trajectory = scenario["reference"]
         ref_kind = dict(required)["reference_mode"]

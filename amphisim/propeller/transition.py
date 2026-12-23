@@ -170,41 +170,41 @@ def evaluate(
     radius, band = propeller.params.D / 2, propeller.params.band_m
     exit_h = h - vortex_reference_m if coupled else (h if background_clearance_m is None else background_clearance_m)
     exit_h = np.broadcast_to(exit_h, rpm.shape)
-    exit_weight, fr, outside = curve.target(exit_h, ref, radius_m=radius, gravity_mps2=gravity_mps2,
-                                            band_m=band, strategy=strategy)
     diagnostic = None
     beta = None
-    if ventilation is None:
-        entry, entry_outside = density_target(h, radius, band, propeller.air_density_kg_m3, propeller.water_density_kg_m3)
-    else:
+    if ventilation is not None:
         diagnostic_h = np.where(state == "exiting", exit_h, h)
         wet = np.where(state == "dry", 0, wet_fraction(diagnostic_h, band))
         diagnostic = cavitation_diagnostic(ventilation, diagnostic_h, rpm, wet, radius_m=radius,
                                            gravity_mps2=gravity_mps2, water_density=propeller.water_density_kg_m3)
-        beta = ventilation_factor(ventilation, h, radius)
-        entry = ventilation_target(ventilation, h, wet, diagnostic, radius_m=radius,
-                                   air_density=propeller.air_density_kg_m3, water_density=propeller.water_density_kg_m3, factor=beta)
-        beta = np.where(state == "entering", beta, 1.)
-        entry_outside = np.zeros_like(rpm, dtype=bool)
-    scalar = np.where(state == "submerged", 1.0, np.where(state == "dry", 0.0, wet_fraction(h, band)))
-    scalar = np.where(state == "entering", entry, scalar)
-    if np.any(state == "undecided"):
-        if disk_wet_fraction is None:
-            raise ValueError("undecided direction requires a geometric disk wet fraction")
-        disk = np.broadcast_to(np.asarray(disk_wet_fraction, dtype=float), rpm.shape)
-        if not np.isfinite(disk).all() or np.any((disk < 0) | (disk > 1)):
-            raise ValueError("invalid disk wet fraction")
-        scalar = np.where(state == "undecided", disk, scalar)
-    target = np.where((state == "exiting")[..., None], exit_weight, scalar[..., None])
-    target = np.broadcast_to(target, (*rpm.shape, 2)).copy()
-    if load_target is not None:
+    if load_target is None:
+        exit_weight, fr, outside = curve.target(exit_h, ref, radius_m=radius, gravity_mps2=gravity_mps2,
+                                                band_m=band, strategy=strategy)
+        if ventilation is None:
+            entry, entry_outside = density_target(h, radius, band, propeller.air_density_kg_m3, propeller.water_density_kg_m3)
+        else:
+            beta = ventilation_factor(ventilation, h, radius)
+            entry = ventilation_target(ventilation, h, wet, diagnostic, radius_m=radius,
+                                       air_density=propeller.air_density_kg_m3, water_density=propeller.water_density_kg_m3, factor=beta)
+            beta = np.where(state == "entering", beta, 1.)
+            entry_outside = np.zeros_like(rpm, dtype=bool)
+        scalar = np.where(state == "submerged", 1.0, np.where(state == "dry", 0.0, wet_fraction(h, band)))
+        scalar = np.where(state == "entering", entry, scalar)
+        if np.any(state == "undecided"):
+            if disk_wet_fraction is None:
+                raise ValueError("undecided direction requires a geometric disk wet fraction")
+            disk = np.broadcast_to(np.asarray(disk_wet_fraction, dtype=float), rpm.shape)
+            if not np.isfinite(disk).all() or np.any((disk < 0) | (disk > 1)):
+                raise ValueError("invalid disk wet fraction")
+            scalar = np.where(state == "undecided", disk, scalar)
+        target = np.where((state == "exiting")[..., None], exit_weight, scalar[..., None])
+        target = np.broadcast_to(target, (*rpm.shape, 2)).copy()
+    else:
         target = np.asarray(load_target, dtype=float)
         if target.shape != (*rpm.shape, 2) or not np.isfinite(target).all() or np.any((target < 0) | (target > 1)):
             raise ValueError("invalid disk load target")
-        # Complete disk blending replaces both legacy transition targets.
-        beta = None
-        outside = np.zeros_like(rpm, dtype=bool)
-        entry_outside = np.zeros_like(rpm, dtype=bool)
+        fr = np.zeros_like(rpm)
+        outside = entry_outside = np.zeros_like(rpm, dtype=bool)
     if directional_memory is not None:
         used, next_weight = directional_memory.evaluate(
             target, previous_weight, state if direction is None else direction, h, radius, gravity_mps2, dt_s,

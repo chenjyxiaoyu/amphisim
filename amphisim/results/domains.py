@@ -106,6 +106,7 @@ def assess_domains(history, resolved):
     control = history.get("control_updated")
     control_mode = resolved.get("active_capabilities", {}).get("control_mode", scenario.get("control_mode"))
     wet_model = scenario["crossing"] != "hover" or scenario.get("near_water_model", "off") != "off"
+    legacy_transition = resolved.get("disk_loads", {}).get("weighting", "legacy") == "legacy"
     entering = None if regime is None else regime == REGIME_CODE["entering"]
     exiting = None if regime is None else regime == REGIME_CODE["exiting"]
     current_limit = resolved.get("drive_source", {}).get("object_current_limit_A")
@@ -126,10 +127,10 @@ def assess_domains(history, resolved):
                                      active=None if control is None else control[:, None],
                                      enabled=control_mode != "fixed_duty"),
         "entry_depth": summarize("entry_depth_outside_history" if entering is not None else None, active=entering,
-                                 enabled=wet_model and
+                                 enabled=wet_model and legacy_transition and
                                  scenario["transition"]["entry_model"] == "density_curve"),
         "exit_fr": summarize("exit_fr_outside" if exiting is not None else None, active=exiting,
-                             known=fr_computable, enabled=wet_model,
+                             known=fr_computable, enabled=wet_model and legacy_transition,
                              reason="deep_water_reference_unavailable"),
         "near_water": summarize("near_outside" if "near_water_applicable" in history else None,
                                 active=history.get("near_water_applicable"),
@@ -163,15 +164,25 @@ def static_contribution_domains(t, rotor_ids, rpm, pure_loads, weights, rpm_boun
             requested = abs(rpm)
             lo, hi = np.moveaxis(bounds[..., medium, channel, :], -1, 0)
             adopted = np.clip(requested, lo, hi)
-            known = np.isfinite(requested) & np.isfinite(adopted) & (lo <= hi)
+            known = np.isfinite(requested) & np.isfinite(lo) & np.isfinite(hi) & (lo <= hi)
             outside = known & (requested != adopted)
             contribution = factor * loads[..., medium, channel]
             active = (factor > 0) | ~np.isfinite(factor)
+            thrust = contribution if channel == 0 else np.full_like(contribution, np.nan)
+            torque = contribution if channel == 1 else np.full_like(contribution, np.nan)
+
+            def summarize(active, known):
+                summary = summarize_rule(clock, rotor_ids, thrust, torque, (), active=active,
+                                         known=known, outside=outside)
+                other = "Q" if channel == 0 else "T"
+                for row in (summary["all_rotors"], *summary["rotors"].values()):
+                    for key in ("known_abs_load_integral", "outside_load_fraction"):
+                        row.get(key, {}).pop(other, None)
+                return summary
+
             output[name + "_" + quantity] = dict(
                 requested_rpm=requested, adopted_rpm=np.where(known, adopted, np.nan),
-                requests=summarize_rule(clock, rotor_ids, contribution, contribution, (),
-                                        known=known, outside=outside),
-                effective=summarize_rule(clock, rotor_ids, contribution, contribution, (), active=active,
-                                         known=known & np.isfinite(contribution), outside=outside),
+                requests=summarize(None,known),
+                effective=summarize(active,known & np.isfinite(contribution)),
             )
     return output

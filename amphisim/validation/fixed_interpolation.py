@@ -75,7 +75,8 @@ def run(root, output):
                        for col in COLUMNS[2:] for stat in ("median_abs", "max_abs"))
     report["recommendation"] = METHODS[1] if low_improves else METHODS[0]
     report["regressions"] = [
-        dict(column=col, region=region, metric=metric, peak_rpm=second[col][region]["max_rpm"])
+        dict(column=col, region=region, metric=metric, peak_rpm=second[col][region]["max_rpm"],
+             degraded_holdout_intervals_rpm=degraded_intervals(rows,col,region))
         for col in COLUMNS for region in ("low", "rest") for metric in ("p95_abs", "max_abs")
         if second[col][region][metric] > first[col][region][metric]
     ]
@@ -85,6 +86,16 @@ def run(root, output):
         writer.writerow(("method", "column", "rpm", "reference", "prediction", "error", "relative_error"))
         writer.writerows(rows)
     write(output / "report.json", report)
+
+
+def degraded_intervals(rows, column, region):
+    selected = {
+        method: {row[2]: abs(row[5]) for row in rows
+                 if row[0] == method and row[1] == column and (row[2] <= 500) == (region == "low")}
+        for method in METHODS[:2]
+    }
+    return [[n-100,n+100] for n,error in selected[METHODS[1]].items()
+            if error > selected[METHODS[0]][n]]
 
 
 def groups(rpm, errors):

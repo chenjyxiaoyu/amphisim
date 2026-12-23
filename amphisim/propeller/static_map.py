@@ -94,7 +94,7 @@ def blended_inverse(table: StaticTable, thrust, weights):
     thrust = np.asarray(thrust)
     weights = np.broadcast_to(weights, (*thrust.shape, 2))
     rows = table.thrust_N[0] + weights[..., 0, None] * (table.thrust_N[1] - table.thrust_N[0])
-    rpm = np.array([np.interp(value, row, table.coordinate_grid) for value, row in
+    coordinate = np.array([np.interp(value, row, table.coordinate_grid) for value, row in
                     zip(thrust.flat, rows.reshape(-1, table.rpm_grid.size), strict=True)]).reshape(thrust.shape)
-    air_q, water_q = (np.interp(rpm, table.coordinate_grid, row) for row in table.torque_Nm)
-    return table.speed(rpm), air_q + weights[..., 1] * (water_q - air_q)
+    air_q, water_q = (np.interp(coordinate, table.coordinate_grid, row) for row in table.torque_Nm)
+    return table.speed(coordinate), air_q + weights[..., 1] * (water_q - air_q)

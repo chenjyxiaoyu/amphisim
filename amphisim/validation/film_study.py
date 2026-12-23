@@ -144,9 +144,17 @@ def sensitivity(model,spectrum,output):
         inertia=np.array([r.inertia_kg_m2 for r in records])
         total=baseline+np.stack((near.thrust_increment_N,near.torque_increment_Nm+q),axis=-1)
         traces[key]=total
+        omega=rpm*np.pi/30
+        exchange_angular=np.diff(inertia,axis=0)*omega[1:]
+        exchange_energy=.5*exchange_angular*omega[1:]
+        drag_work=q[:-1]*omega[:-1]*np.diff(t)[:,None]
         np.savez_compressed(output/f"inclined-{key}.npz",t=t,T=total[...,0],Q=total[...,1],mass=mass,J=inertia,
+                            unresolved_exchange_J=exchange_energy,unresolved_exchange_angular=exchange_angular,
+                            film_drag_work_J=drag_work,
                             film_Q=q,near_T=near.thrust_increment_N,near_Q=near.torque_increment_Nm)
-        summary[key]=dict(peak=abs(total).max(axis=0),impulse=np.trapz(total,t,axis=0),
+        summary[key]=dict(unresolved_exchange_energy_J=exchange_energy.sum(axis=0),
+                          unresolved_exchange_angular=exchange_angular.sum(axis=0),
+                          film_drag_work_J=drag_work.sum(axis=0),peak=abs(total).max(axis=0),impulse=np.trapz(total,t,axis=0),
                           correction_domain=exposure(t,model.geometry.rotor_ids,near.thrust_increment_N,
                               near.torque_increment_Nm,near.applicable,near.height_clipped|near.loading_clipped))
     interaction=traces["base"]-traces["near_only"]-traces["film_only"]+traces["off"]

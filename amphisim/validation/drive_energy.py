@@ -37,9 +37,11 @@ def audit_energy(history, powertrain):
                      pack_A=pack-np.sum(duty*current, axis=1),
                      motor_J=(ei-esc-winding-emf)*d,
                      drive_Nm=drive-expected_drive,
-                     shaft_J=delta-(drive-qstep+stop)*mid*d)
+                     shaft_J=delta-(drive-qstep+stop)*mid*d,
+                     shaft_load_Nm=qstep-q*(w1/np.maximum(w0,1e-6))**2)
     limits = dict(source_J=(1e-8*abs(pack)+1e-12)*dt, pack_A=1e-10,
                   motor_J=1e-10*np.maximum(1,abs(ei))*d, drive_Nm=1e-10,
+                  shaft_load_Nm=8*np.finfo(float).eps*np.maximum(1.,abs(qstep)),
                   shaft_J=torque_tol*abs(mid)*d+1e-15)
     channels = {}
     for name, residual in residuals.items():
