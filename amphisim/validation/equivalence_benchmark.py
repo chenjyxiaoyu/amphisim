@@ -4,7 +4,9 @@ import argparse
 from pathlib import Path
 from statistics import median
 
+from amphisim.validation.benchmarks import _digest
 from amphisim.validation.cases import BENCHMARK_CASE
+from amphisim.validation.native import verify_inputs
 from amphisim.validation.paired_trials import write
 from amphisim.validation.performance_baseline import read_json
 
@@ -12,9 +14,9 @@ from amphisim.validation.performance_baseline import read_json
 def _stats(rows):
     series = {
         "simulation_ns": [r["simulation_phase_ns"]["total"] for r in rows],
-        "integration_ns": [r["simulation_phase_ns"]["step"] for r in rows],
+        "step_ns": [r["simulation_phase_ns"]["step"] for r in rows],
         "recording_ns": [r["simulation_phase_ns"]["record"] for r in rows],
-        "compression_ns": [r["job_phase_ns"]["wake_finish_and_compress"] for r in rows],
+        "wake_finalize_and_compress_ns": [r["job_phase_ns"]["wake_finish_and_compress"] for r in rows],
         "publication_ns": [r["job_phase_ns"]["publish_archive"] for r in rows],
         "wall_ns": [r["process_wall_ns"] for r in rows],
         "peak_rss_bytes": [r["peak_rss_bytes"] for r in rows],
@@ -59,6 +61,9 @@ def summarize(protocol, rows):
         "formal_rounds": repetitions,
         "formal": formal,
         "candidate_over_baseline": ratios,
+        "simulation_ranges_separated": (
+            formal[candidate]["simulation_ns"]["max"] < formal[baseline]["simulation_ns"]["min"]
+        ),
         "targets": {metric: {"limit": limit, "passed": ratios[metric] <= limit}
                     for metric, limit in thresholds.items()},
         "dense_single_run": {row["commit"]: _stats([row]) for row in dense},
@@ -69,7 +74,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     directory = parser.parse_args().directory
-    result = summarize(read_json(directory / "protocol.json"), read_json(directory / "measurements.json"))
+    protocol = read_json(directory / "protocol.json")
+    rows = read_json(directory / "measurements.json")
+    result = summarize(protocol, rows)
+    profiles = [row for row in rows if row["profile"]]
+    if (len(profiles) != 1 or rows[-1] != profiles[0] or not profiles[0]["verified"] or
+            profiles[0]["case"] != BENCHMARK_CASE or profiles[0]["commit"] != result["candidate"]):
+        raise ValueError("missing verified post-benchmark profile")
+    freeze_path = Path(protocol["freeze_path"])
+    if _digest(freeze_path) != result["freeze_sha256"]:
+        raise ValueError("freeze changed since measurement")
+    freeze = read_json(freeze_path)
+    verify_inputs(Path(freeze["input_root"]), freeze["input_sha256"])
+    for case in (BENCHMARK_CASE, "spectrum_coupled_exit"):
+        spec = freeze["cases"][case]
+        verify_inputs(Path(spec["archive"]), spec["archive_files"])
     write(directory / "summary.json", result)
 
 
