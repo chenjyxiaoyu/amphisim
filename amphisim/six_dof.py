@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import signal
+import sys
 from threading import Event
 
 from amphisim.results.six_dof import json_ready
@@ -26,6 +27,7 @@ def load_run(options):
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError("simulation config must be an object")
+    data.pop("_说明", None)
     for field in ("scenario", "output_root"):
         if not isinstance(data.get(field), str) or not data[field].strip():
             raise ValueError(f"{field}: expected nonempty string")
@@ -39,7 +41,7 @@ def load_run(options):
 
 def main(argv=None) -> int:
     parser = _ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path)
+    parser.add_argument("--config", type=Path, help="Simulation JSON (defaults to ./simulation.json when invoked without arguments)")
     parser.add_argument("--scenario")
     parser.add_argument("--dt", type=float)
     parser.add_argument("--duration", type=float)
@@ -48,7 +50,8 @@ def main(argv=None) -> int:
     parser.add_argument("--output-dir")
     parser.add_argument("--resume", type=Path)
     try:
-        options = parser.parse_args(argv)
+        tokens = sys.argv[1:] if argv is None else argv
+        options = parser.parse_args(tokens or ["--config", "simulation.json"])
         if options.config is not None:
             if any(v is not None for k, v in vars(options).items() if k != "config"):
                 raise ValueError("--config cannot be combined with other options")

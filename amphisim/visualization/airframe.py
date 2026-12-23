@@ -81,32 +81,42 @@ class Airframe:
         return faces, colors
 
 
-def shadows(faces, elevation):
-    """Clip each polygon by signed local clearance before projecting vertically."""
+def split_surface(faces, elevation):
+    """Keep the original face index for material lookup on both sides of the water."""
     vertices = np.concatenate(faces)
-    heights = elevation(vertices[:, :2])
-    clearance = vertices[:, 2] - heights
-    if clearance.max() <= 0:
-        return []
-    result = []
+    clearance = vertices[:, 2] - elevation(vertices[:, :2])
+    above, below = [], []
     start = 0
-    for face in faces:
+    for index, face in enumerate(faces):
         stop = start + len(face)
         depth = clearance[start:stop]
         start = stop
+        if depth.min() >= 0:
+            above.append((index, face))
+            continue
         if depth.max() <= 0:
+            below.append((index, face))
             continue
-        if depth.min() > 0:
-            result.append(face.copy())
-            continue
-        clipped = []
+        dry, wet = [], []
         for i, point in enumerate(face):
-            if (depth[i-1] > 0) != (depth[i] > 0):
+            if depth[i-1] * depth[i] < 0:
                 ratio = depth[i-1] / (depth[i-1] - depth[i])
-                clipped.append(face[i-1] + ratio * (point - face[i-1]))
-            if depth[i] > 0:
-                clipped.append(point)
-        result.append(np.array(clipped))
-    points = np.concatenate(result)
+                crossing = face[i-1] + ratio * (point - face[i-1])
+                dry.append(crossing)
+                wet.append(crossing)
+            if depth[i] >= 0:
+                dry.append(point)
+            if depth[i] <= 0:
+                wet.append(point)
+        above.append((index, np.array(dry)))
+        below.append((index, np.array(wet)))
+    return above, below
+
+
+def shadows(faces, elevation):
+    """Project the already clipped, above-water faces vertically."""
+    if not faces:
+        return []
+    points = np.concatenate(faces)
     points[:, 2] = elevation(points[:, :2])
-    return np.split(points, np.cumsum(list(map(len, result)))[:-1])
+    return np.split(points, np.cumsum(list(map(len, faces)))[:-1])

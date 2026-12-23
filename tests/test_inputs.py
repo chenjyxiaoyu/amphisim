@@ -126,12 +126,14 @@ def check(root):
 class InputResourcesTest(unittest.TestCase):
     def test_independent_input_checks(self):
         root = Path(__file__).resolve().parents[1]
-        resources = [
-            path
-            for folder in ("configs", "data")
-            for path in (root / folder).rglob("*")
-            if path.is_file()
-        ]
-        self.assertEqual(len(resources) + 1, 29)
-        self.assertTrue((root / "requirements.txt").is_file())
+        # The offline propeller references are optional, outside the bootstrap bundle.
+        resources = list((root / "configs").rglob("*.json"))
+        resources.extend((
+            root / "data/measurements/figure_samples.csv",
+            root / "data/spectrum_48_seed15.json",
+            root / "requirements.txt",
+        ))
+        self.assertEqual(len(resources), 29)
+        for path in resources:
+            self.assertTrue(path.is_file(), str(path))
         check(root)

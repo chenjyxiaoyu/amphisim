@@ -3,13 +3,13 @@
 在含有这两个 JSON 文件的工程目录中，激活 amphisim 环境后执行
 
 ```bash
-python -m amphisim.six_dof --config simulation.json
-python -m amphisim.visualization.replay --config replay.json
+python -m amphisim.six_dof
+python -m amphisim.visualization.replay
 ```
 
 ## 仿真
 
-编辑 simulation.json。示例采用 still_exit 和 still_water，时长 10 s，物理步长与控制周期均为 1 ms。控制周期须为物理步长的正整数倍，时长需覆盖参考轨迹。每次在 output_root 下新建独立目录，终端的 output_dir 给出实际位置。保留 recording.level 为 full 以支持回放。
+无参数启动时默认读取当前工作目录的 simulation.json。可用 --config 指定其他配置文件。示例采用 still_exit 和 still_water，时长 10 s，物理步长与控制周期均为 1 ms。控制周期须为物理步长的正整数倍，时长需覆盖参考轨迹。每次在 output_root 下新建独立目录，终端的 output_dir 给出实际位置。保留 recording.level 为 full 以支持回放。
 
 scenario 和 environment 分别引用 configs/scenarios 和 configs/environments 下的文件名（省略 .json）。其余场景字段按层覆盖。water_surface 单独覆盖所选环境的水面参数。例如改为行波时，将示例前三项换成以下三个字段，保留时钟、记录和输出设置。
 
@@ -23,9 +23,15 @@ scenario 和 environment 分别引用 configs/scenarios 和 configs/environments
 
 ## 回放
 
-两份 JSON 各自以所在目录为相对路径基准。replay.json 的 output_root 按 config.json 修改时间从新到旧查找完整可回放归档，终端显示选中路径。要固定某次结果，把 output_root 替换为 run_dir，填写该次 output_dir。回放仅读归档。配置模式单独使用 --config。
+两份 JSON 各自以所在目录为相对路径基准。replay.json 的 output_root 按 config.json 修改时间从新到旧查找完整可回放归档，终端显示选中路径。要固定某次结果，把 output_root 替换为 run_dir，填写该次 output_dir。回放仅读归档。无参数启动时默认读取当前工作目录的 replay.json。可用 --config 指定其他配置文件。
 
-窗口初始暂停。空格播放或暂停，Time 拖动定位，Speed 调速，C 跳到首次局部面穿越，T 切换俯视，P 切换透视投影，S 显示水面截线。点击 Thrust 或按 G 切换推力图，曲线取实际 T，样本间线性插值。三轴按全程机身和桨盘外缘居中放大至 4/3，播放期间固定。机壳为近似外形。每副桨按桨心局部净空显示，负值蓝色，非负橙色。水面阴影按网格面片裁剪并竖直投影。水面低于三维视野时，左上角以俯视小窗显示水面投影。
+窗口初始暂停。空格播放或暂停，Time 拖动定位，Speed 调速，C 跳到首次局部面穿越，T 切换俯视，P 切换透视投影，S 显示水面截线。点击 Thrust 或按 G 切换推力图，曲线取实际 T，样本间线性插值。三维视野为固定立方体，三轴每米显示长度一致。replay.json 的 z_limits_m 指定高度范围（米），示例为 [-0.7, 0.7]。X、Y 分别以各自运动外缘的中点为中心。若全程机身及桨盘外缘按 4/3 留白后超出设定范围，开播前会等比例扩大三轴，避免裁切。省略该字段时自动取能容纳留白的最小立方体。机壳为近似外形。每副桨按桨心局部净空显示，负值蓝色，非负橙色。水面阴影按网格面片裁剪并竖直投影。水面低于三维视野时，左上角以俯视小窗显示水面投影。
+
+## 查看波浪
+
+三维回放按局部水面切分水上和水下机体。replay.json 的 water_alpha 控制水面不透明度，范围为 0～1，默认 0.40，调低可看清水下部件。三维水面使用高程渐变、坡度光照和网格显示波形。按 W 或点击 Waves，查看当前时刻的局部水面。左侧等高图以厘米标注高程，浅色高、深色低，色标在同一归档内固定。圆点对应四个桨心，蓝橙颜色沿用三维视图。右侧两条剖面沿图中穿过机体中心的水平和竖直虚线取样，横轴为世界坐标（米），纵轴为水面高程（厘米）。标题给出各剖面当前最低和最高值。
+
+拖动 Time 可逐时刻查看，按 W 返回三维，按 G 切换推力。纯空气归档隐藏波浪面板。
 
 ## 无窗口导出
 

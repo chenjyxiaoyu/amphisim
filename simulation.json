@@ -1,8 +1,70 @@
 {
-  "scenario": "still_exit",
-  "environment": "still_water",
-  "water_surface": {"mode": "still"},
-  "timing": {"dt_s": 0.001, "control_period_s": 0.001, "duration_s": 10.0},
-  "recording": {"level": "full", "plots": false},
+  "_说明": {
+    "scenario": {
+      "切换方法": "下方 scenario 填一个场景名。若要使用场景自带的环境和水面，请删除下方的 environment 和 water_surface 两项，否则它们会覆盖场景默认值。",
+      "静水场景（still_water / still）": {
+        "hover": "PID 空中悬停",
+        "attitude_priority_hover": "姿态优先控制悬停",
+        "near_water_hover": "近水面悬停，启用近水修正",
+        "still_exit": "静水出水",
+        "still_entry": "静水入水",
+        "attitude_priority_inclined_exit": "姿态优先控制，倾斜出水",
+        "attitude_priority_inverted": "倒置姿态恢复与出水"
+      },
+      "行波场景（traveling_wave / travel）": {
+        "travel_exit": "规则行波中出水"
+      },
+      "波谱场景（finite_depth_spectrum / spectrum）": {
+        "spectrum_exit": "波谱出水，关闭尾流",
+        "dynamic_wake_exit": "动态尾流出水",
+        "distributed_wave_exit": "分布式波浪载荷出水",
+        "sectional_exit": "分段机体水动力出水",
+        "hull_film_exit": "考虑机体残留水的出水",
+        "coupled_exit": "旋翼过渡载荷与动态尾流耦合出水",
+        "blade_film_exit": "考虑桨叶水膜惯量和扭矩的出水",
+        "spectrum_coupled_exit": "综合耦合出水，包含动态尾流、分布式波浪载荷、分段水动力、机体残留水、桨叶水膜和姿态优先控制"
+      }
+    },
+    "environment": {
+      "still_water": "静水，默认模式 still。悬停场景仅支持静水模式。",
+      "traveling_wave": "规则行波，默认模式 travel。振幅 0.035 米，周期 1.4 秒，方向 90 度。",
+      "finite_depth_spectrum": "有限水深波谱，默认模式 spectrum。有效波高 0.1 米，周期 0.8 秒，水深 1 米，方向 35 度，随机种子 15。"
+    },
+    "water_surface.mode": {
+      "参数填写": "参数与 mode 同级。环境已提供的参数可省略。自定义 uniform、finite 或 random 时，可从 still_water 环境开始，使用出水场景并补齐下列参数。长度单位为米，周期为秒，方向为度。",
+      "still": "静水。可用 height_m 设置水面高度，默认 0。",
+      "travel": "规则行波。填写振幅 amplitude_m、周期 period_s、方向 direction_deg。",
+      "uniform": "整个水面同步升降。填写振幅 amplitude_m、周期 period_s。",
+      "finite": "有限水深规则波。填写波高 height_m、水深 depth_m、周期 period_s、方向 direction_deg。此处波高为振幅的两倍。",
+      "random": "随机波，默认生成 8 个分量。填写 period_s、direction_deg、随机种子 seed，另从振幅 amplitude_m 和有效波高 significant_height_m 中选一项。",
+      "spectrum": "有限水深波谱，默认生成 48 个分量。填写有效波高 significant_height_m、水深 depth_m、period_s、direction_deg 和随机种子 seed。"
+    },
+    "timing.dt_s": "物理仿真步长，单位为秒。0.001 秒即 1 毫秒。",
+    "timing.control_period_s": "控制器更新周期，单位为秒，须为物理步长的正整数倍。0.001 秒对应 1000 Hz。",
+    "timing.duration_s": "仿真总时长，单位为秒，须覆盖完整参考轨迹，并为物理步长的整数倍。",
+    "recording.level": "归档级别。full 保存完整数据，支持三维回放和推力面板。trajectory 仅保存轨迹相关数据，summary 仅保存摘要。",
+    "recording.plots": "仿真结束时是否生成静态图。true 开启，false 关闭。关闭后仍可从完整归档回放。",
+    "output_root": "仿真输出根目录，相对路径以本文件所在目录为准。每次运行新建一个子目录，自动回放时请与 replay.json 的输出根目录对应。"
+  },
+
+  "scenario": "spectrum_coupled_exit",
+  "environment": "finite_depth_spectrum",
+  "water_surface": {
+    "mode": "spectrum",
+    "significant_height_m": 0.1,
+    "period_s": 0.8,
+    "depth_m": 1.0,
+    "direction_deg": 35.0,
+    "seed": 15
+  },
+  "timing": {
+    "dt_s": 0.001,
+    "control_period_s": 0.001,
+    "duration_s": 10.0
+  },
+  "recording": {
+    "level": "full",
+    "plots": false
+  },
   "output_root": "runs/json"
 }

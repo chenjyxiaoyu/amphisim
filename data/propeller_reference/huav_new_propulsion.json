@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "huav_new_propulsion",
+  "propeller": {
+    "id": "huav_new_prop",
+    "params": {
+      "D": 0.1778,
+      "P": 0.1143,
+      "B": 2,
+      "BAR": 0.107,
+      "hubR": 0.15,
+      "kCal": 0.76,
+      "CT": 0.16,
+      "CQ": 0.015,
+      "band_m": 0.005
+    },
+    "model": "bemt"
+  },
+  "motor": {
+    "id": "huav_new_motor",
+    "params": {
+      "kv_rpm_per_V": 1100,
+      "winding_resistance_ohm": 0.11,
+      "no_load_current_A": 1.0,
+      "shaft_inertia_kg_m2": 2e-05,
+      "esc_gain": 1.0,
+      "current_limit_A": 30.0
+    }
+  },
+  "battery": {
+    "id": "historical_battery",
+    "params": {
+      "open_circuit_voltage_V": 16.8,
+      "battery_resistance_ohm": 0.015
+    }
+  }
+}

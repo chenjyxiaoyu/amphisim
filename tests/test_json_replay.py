@@ -1,4 +1,4 @@
-from contextlib import redirect_stdout
+from contextlib import chdir, redirect_stdout
 import io
 import json
 import subprocess
@@ -96,7 +96,7 @@ class JsonReplayTests(unittest.TestCase):
         self.config["output_root"] = "simulation.json"
         self.assertIn("output_root", self.run_config()["error"])
         self.config["output_root"] = "runs"
-        self.config["reference"].update(initial_z_m=.15, target_z_m=.20)
+        self.config["reference"].update(initial_z_m=.45, target_z_m=.50)
         run = replay.Replay(self.run_config()["output_dir"])
         axis = Figure().add_subplot(projection="3d")
         for t in (0., .008):
@@ -104,3 +104,56 @@ class JsonReplayTests(unittest.TestCase):
             self.assertGreater(axis.get_zlim()[0], .035)
             self.assertEqual(len(axis.child_axes), 1)
             self.assertTrue(axis.child_axes[0].collections)
+
+    def test_fixed_cube(self):
+        directory = self.run_config()["output_dir"]
+        config = self.root / "replay.json"
+        config.write_text(json.dumps({"run_dir": directory, "z_limits_m": [-.7, .7]}))
+        run = replay.load_config(config).replay
+        np.testing.assert_allclose(run.bounds[:, 2], [-.7, .7])
+        np.testing.assert_allclose(np.ptp(run.bounds, axis=0), [1.4] * 3)
+        run.set_view([-.1, .1])
+        self.assertTrue((run.bounds[0] <= run.motion_bounds[0]).all())
+        self.assertTrue((run.bounds[1] >= run.motion_bounds[1]).all())
+
+    def test_no_arguments_loads_local_replay_json(self):
+        directory = self.run_config()["output_dir"]
+        (self.root / "replay.json").write_text(json.dumps({
+            "run_dir": directory, "window": False, "plots_dir": "default_plots"
+        }))
+        with chdir(self.root), redirect_stdout(io.StringIO()):
+            self.assertEqual(replay.main([]), 0)
+        self.assertTrue((self.root / "default_plots/trajectory.png").is_file())
+
+    def test_no_arguments_loads_local_simulation_json(self):
+        (self.root / "simulation.json").write_text(json.dumps(self.config))
+        with chdir(self.root), redirect_stdout(io.StringIO()) as output:
+            six_dof.main([])
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["scenario"], "travel_exit")
+        self.assertEqual(Path(result["output_dir"]).parent, self.root / "runs")
+
+    def test_wave_sections_follow_vehicle_and_time(self):
+        run = replay.Replay(self.run_config()["output_dir"])
+        panels = Figure().subplots(2, 2).ravel()
+        for time_s in (0., .008, .004):
+            replay.draw_waves(panels, run, time_s)
+            frame = run.frame(time_s)
+            for i, axis in enumerate(panels[2:]):
+                position, elevation = axis.lines[-1].get_data()
+                xy = np.tile(frame.position_m[:2], (len(position), 1))
+                xy[:, i] = position
+                np.testing.assert_allclose(elevation, 100 * run.elevation(frame, xy))
+            self.assertEqual(len(panels[0].images), 1)
+
+    def test_partial_immersion_splits_at_local_surface(self):
+        from amphisim.visualization.airframe import split_surface
+
+        face = np.array([[-1., 0., -1.], [1., 0., -1.], [1., 0., 1.], [-1., 0., 1.]])
+        above, below = split_surface([face], lambda xy: .5 * xy[:, 0])
+        for parts, sign in ((above, 1), (below, -1)):
+            index, polygon = parts[0]
+            self.assertEqual(index, 0)
+            clearance = polygon[:, 2] - .5 * polygon[:, 0]
+            self.assertTrue((sign * clearance >= 0).all())
+            self.assertEqual(np.count_nonzero(clearance == 0), 2)
