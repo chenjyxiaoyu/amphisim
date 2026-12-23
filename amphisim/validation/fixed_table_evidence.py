@@ -27,17 +27,40 @@ STUDIES = {
 }
 
 
+def crossing_sequence(events, side):
+    sequence = sorted((event[side]["time_s"], event["direction"]) for event in events if event[side])
+    exits = [time for time, direction in sequence if direction == "exit"]
+    return {
+        "rewets": sum(direction == "entry" and bool(exits) and time > exits[0]
+                      for time, direction in sequence),
+        "last_exit_s": exits[-1] if exits else None,
+        "dry_after_last_recorded_crossing": sequence[-1][1] == "exit" if sequence else None,
+    }
+
+
 def crossing_rows(group, source, comparison, physics_steps, *, control, wake):
     """Keep native event pairing, windows and limits alongside signed scalar differences."""
-    return [
-        {**row, "group": group, "source": str(source), "comparison": comparison,
-         "clock_s": {"physics": physics_steps, "control": control, "wake": wake},
-         "difference_order": "coarse_minus_fine",
-         "units": {"time": "s", "entries": "count", "T": "N s", "Q": "N m s"},
-         "entries_difference": row["entries"][0] - row["entries"][1],
-         "final_exit_status": ("stable" if row["final_exit_stable"] else "undetermined")}
-        for row in read_json(source)["rotors"]
-    ]
+    records = []
+    source_digest = _digest(source)
+    for row in read_json(source)["rotors"]:
+        coarse, fine = (crossing_sequence(row["events"], side) for side in ("coarse", "fine"))
+        left, right = coarse["last_exit_s"], fine["last_exit_s"]
+        records.append({
+            **row, "group": group, "source": str(source), "source_sha256": source_digest,
+            "comparison": comparison,
+            "clock_s": {"physics": physics_steps, "control": control, "wake": wake},
+            "difference_order": "coarse_minus_fine",
+            "units": {"time": "s", "entries": "count", "rewets": "count", "T": "N s", "Q": "N m s"},
+            "entries_difference": row["entries"][0] - row["entries"][1],
+            "rewetting": [coarse["rewets"], fine["rewets"]],
+            "rewetting_difference": coarse["rewets"] - fine["rewets"],
+            "last_exit_s": [left, right],
+            "last_exit_difference_s": left - right if left is not None and right is not None else None,
+            "dry_after_last_recorded_crossing": [coarse["dry_after_last_recorded_crossing"],
+                                                 fine["dry_after_last_recorded_crossing"]],
+            "joint_final_exit_status": "stable" if row["final_exit_stable"] else "undetermined",
+        })
+    return records
 
 
 def regression_rows(freeze, regression, output):
@@ -62,12 +85,13 @@ def regression_rows(freeze, regression, output):
             "status": row["status"], "classification": row["classification"],
             "task_passed": row["passed"], "checks": row.get("checks"),
             "task_stability": row.get("stability"),
-            "failure": row.get("first_failure"), "numerically_healthy": assessment.get("solver_healthy"),
+            "failure": row.get("first_failure"), "solver_healthy": assessment.get("solver_healthy"),
+            "numerical_health_check": assessment.get("checks", {}).get("numerical_health"),
             "actual_clock": {key: row["clock"].get(key) for key in
                              ("dt_s", "control_period_s", "wake_period_s", "duration_s", "intervals")}
                             if row.get("clock") else None,
             "samples": row.get("samples"), "wake_frames": row.get("wake_frames"),
-            "model_digest": spec["model"].get("model_digest"),
+            "expected_model_digest": spec["model"].get("model_digest"),
             "replay": [
                 "python", "-B", "-m", "amphisim.validation.benchmarks", "--inputs",
                 str(regression / "inputs"), "--case", case, "--output-dir", f"runs/repeat-13-{case}",
@@ -76,9 +100,13 @@ def regression_rows(freeze, regression, output):
         }
         if row["status"] == "complete":
             config = read_json(archive / "config.json")
+            record["actual_model_digest"] = config["resolved_config"].get("model_digest")
             diagnostics = output / case
             diagnostics.mkdir()
             try:
+                if (config["status"] != row["status"] or config["runtime"] != row["clock"] or
+                        assessment["passed"] != row["passed"] or assessment["checks"] != row["checks"]):
+                    raise ValueError("suite summary disagrees with the archive")
                 if archived_model(config) != spec["model"]:
                     raise ValueError("model differs from freeze")
                 verify(reference, archive, diagnostics)
@@ -122,7 +150,18 @@ def publish(freeze_path, runs, regression, output):
     rows.extend(crossing_rows("first_round_spectrum_m2", m2, "same_model_coarse_and_fine",
                               [.0005, .00025], control=.002, wake=.01))
     output.mkdir(parents=True, exist_ok=False)
-    write(output / "crossings.json", {"rows": rows, "unavailable": unavailable})
+    write(output / "crossings.json", {
+        "rows": rows, "unavailable": unavailable,
+        "method": "Geometric crossing sequence and joint final-second exit are separate measures.",
+        "refinement_plan": {"path": str(refined_path.with_name("refinement-plan.json")),
+                            "sha256": _digest(refined_path.with_name("refinement-plan.json"))},
+    })
+    write(output / "model_effects.json", {
+        "source": studies["09"], "comparison": "trial_minus_matched_nominal",
+        "trials": {key: {field: row[field] for field in
+                         ("effects", "pass_flags", "coarse_status", "fine_status", "stable_tracking_flip")}
+                   for key, row in refined.items()},
+    })
     regressions = list(regression_rows(freeze, regression, output))
     inputs = regression / "inputs"
     table = freeze["cases"][BENCHMARK_CASE]["model"]["static_table"]
@@ -152,8 +191,18 @@ def publish(freeze_path, runs, regression, output):
         },
         "studies": studies,
         "regressions": regressions,
+        "regression_totals": {"planned": len(regressions),
+                              "task_passed": sum(row["task_passed"] for row in regressions),
+                              "exact": sum(row["exact"] is True for row in regressions)},
+        "regression_suite": {"path": str(regression / "baseline.json"),
+                             "sha256": _digest(regression / "baseline.json")},
         "crossings": "crossings.json",
-        "performance": {"record": studies["12"]["path"], "targets": performance["targets"]},
+        "model_effects": "model_effects.json",
+        "performance": {"record": studies["12"]["path"], "targets": performance["targets"],
+                        "protocol": str(runs / "fixed-reference-12-formal/protocol.json"),
+                        "raw": str(runs / "fixed-reference-12-formal/measurements.json"),
+                        "regressions": str(runs / "fixed-reference-12-regressions/regressions.json"),
+                        "m2_replay": str(runs / "fixed-reference-12-m2/comparison.json")},
     }
     if _digest(freeze_path) != freeze_digest:
         raise ValueError("model freeze changed during evidence publication")
