@@ -189,7 +189,7 @@ def summarize(source, historical, destination, study):
             "valid": False, "reason": row.get("failure") or "incomplete arm"}
         if comparison["valid"]:
             comparison["native_trace"] = trace(base, row)
-            if arm in ("unity", "water"):
+            if arm == "unity" or (scene == "hover" and arm == "water"):
                 candidate = native(row)
                 comparison["exact_negative_control"] = all(
                     np.array_equal(value, candidate[key]) for key, value in native(base).items())
@@ -313,6 +313,7 @@ def evidence(study, destination, status, pairs, comparisons, historical, regress
     for surface, row in by_surface.items():
         a, b = row["coarse"], row["fine"]
         lines.append(f"- 历史 M2 {surface} 面最终出水 {a['final_exit']}/{b['final_exit']}，"
+                     f"末次出水时刻是否相差 ≤2 ms 为 {row['final_exit_time_stable']}，"
                      f"再浸 {a['reentries']}/{b['reentries']}，事件窗冲量状态 {row['event_impulses_status']}。")
     controls = [row for row in pairs if "exact_negative_control" in row]
     lines.append("")
