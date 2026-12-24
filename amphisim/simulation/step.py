@@ -1,6 +1,6 @@
 """Evaluate a physics sample and construct its validated next-state candidate."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace, field
 from math import tau
 
 import numpy as np
@@ -49,6 +49,8 @@ class StepView:
     extended_control: bool = False
     horizontal_force_demand_W: np.ndarray | None = None
     shaft_inertia_kg_m2: np.ndarray | None = None
+    load_evidence: tuple | None = None
+    observed_wet_switch: tuple[bool, ...] | None = None
 
 
 class StepError(RuntimeError):
@@ -137,6 +139,7 @@ def step(
     sensor_state = state.sensor
     detection = wet_detection
     observed_time = time_s
+    observed_switch = None
     if model.sensor is None:
         observation = bindings.observe(state.body, speed)
     else:
@@ -145,8 +148,12 @@ def step(
         available = sensor_state.available
         observation = None if available is None else available.observation
         observed_time = -1. if available is None else available.time_s
+        observed_switch = None if available is None else available.wet_switch
         detection = sensor_state.detection
 
+    estimate_state, evidence = state.load_estimate, None
+    if model.load_estimator is not None and not estimate_state.commands:
+        estimate_state = estimate_state.issue(time_s, state.duty)
     integral, priority_state = state.height_integral_m_s, state.priority
     control_command = None
     weights = desired_axis = horizontal_force = None
@@ -170,10 +177,20 @@ def step(
             if model.uses_exit_weights:
                 exiting = np.array([item.regime == "exiting" for item in wet_loads.directions])
                 weights[exiting] = propeller.used[exiting]
+            if model.load_estimator is not None:
+                if model.sensor is None or model.uses_exit_weights:
+                    raise ValueError("load estimator requires isolated observations")
+                weights, estimate_state, evidence = model.load_estimator.update(
+                    estimate_state, time_s, observed_time, observation, in_water, period)
             demand = model.priority(observation, reference, priority_state, period,
                                              buoyancy_N=buoyancy_N, added_mass_kg=added_mass)
             control_command = model.priority_command.compute(demand, observation.shaft_speed_radps, weights)
-            priority_state = demand.feedback(float(control_command.thrust_N.sum()))
+            next_priority = demand.feedback(float(control_command.thrust_N.sum()))
+            if (model.freeze_positive_integral and evidence is not None and np.any(evidence[-2] > 0)
+                    and control_command.allocation_stage > 0
+                    and next_priority.height_integral > priority_state.height_integral):
+                next_priority = replace(next_priority, height_integral=priority_state.height_integral)
+            priority_state = next_priority
             desired_axis = demand.desired_axis_W
             horizontal_force = demand.horizontal_force_W
             recovery_active = priority_state.recovering
@@ -187,6 +204,8 @@ def step(
             control_command, integral = model.pid(observation, reference, integral, period, **options)
         command = control_command.duty
     duty = state.duty if command is state.duty else constant_array(command)
+    if model.load_estimator is not None and on_tick:
+        estimate_state = estimate_state.issue(time_s, duty)
     electrical = advance_motor(
         duty, speed, propeller.Q_Nm, dt_s, model.powertrain, model.shaft_layout,
         previous_bus_V=state.previous_bus_V, step=index, time_s=time_s,
@@ -216,12 +235,12 @@ def step(
                     control_command is not None, control_command, diagnostics, observed_time, weights, desired_axis,
                     recovery_active, model.priority is not None or model.sensor is not None, horizontal_force,
                     model.powertrain.shaft_inertia_kg_m2 if film_inertia is None
-                    else model.powertrain.shaft_inertia_kg_m2 + film_inertia)
+                    else model.powertrain.shaft_inertia_kg_m2 + film_inertia, evidence, observed_switch)
     if next_body is None:
         return view, state
     candidate = RunState(next_body, electrical.shaft.omega_next_radps, duty,
                          valid, step=index + 1, previous_bus_V=electrical.bus.bus_V,
                          height_integral_m_s=integral, directions=directions,
                          hull_fraction=hull_fraction, wet_detection=wet_detection, medium=medium,
-                         priority=priority_state, sensor=sensor_state)
+                         priority=priority_state, sensor=sensor_state, load_estimate=estimate_state)
     return view, candidate

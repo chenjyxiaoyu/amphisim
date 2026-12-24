@@ -245,6 +245,9 @@ class PreparedModel:
     uses_exit_weights: bool = False
     source_snapshot_json: str = "{}"
     controller_map: PropellerMap | None = None
+    load_estimator: object | None = None
+    freeze_positive_integral: bool = False
+    controller_powertrain: SharedBus | None = None
 
     def manifest(self) -> dict:
         result = self._config.snapshot()
@@ -385,6 +388,7 @@ def prepare(
         motor = MotorParams(**propulsion["motor"]["params"])
         battery = BatteryParams(**propulsion["battery"]["params"])
         powertrain = SharedBus(geometry.rotor_ids, (motor,) * len(geometry.rotor_ids), battery)
+        controller_powertrain = powertrain
     except ValueError as error:
         raise ValueError(f"scenario {scenario_id!r}: invalid propulsion parameters: {error}") from error
     try:
@@ -605,7 +609,7 @@ def prepare(
         still, heave, -expm1(-clock.dt_s / scenario["control"]["wet_detection_tau_s"]) if wet or sensor is not None else 0.0, digest, priority, priority_command, sensor,
         mode == "attitude_priority" and sensor is None and scenario["crossing"] == "exit"
         and disk_weighting == "legacy" and directional_memory is None,
-        json.dumps(sources, allow_nan=False), controller_map,
+        json.dumps(sources, allow_nan=False), controller_map, controller_powertrain=controller_powertrain,
     )
 
 

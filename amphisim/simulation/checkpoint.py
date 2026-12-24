@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from amphisim.control.attitude_priority import PriorityState
+from amphisim.control.load_estimate import EstimateState
 from amphisim.control.observations import Measurement, Observation, SensorState
 from amphisim.core.types import BodyState
 from amphisim.environment.wake_grid import WakeFrame
@@ -35,6 +36,22 @@ def restore(model, checkpoint: Checkpoint) -> RunState:
         or not np.isfinite(state.height_integral_m_s)):
         raise ValueError("invalid committed checkpoint state")
     previous_time = model.clock.time_s(state.step - 1) if state.step else None
+    estimate = state.load_estimate
+    if model.load_estimator is None and (estimate.stamp is not None or estimate.commands):
+        raise ValueError("unexpected load estimator state")
+    if estimate.stamp is not None:
+        speed, weights = np.asarray(estimate.speed), np.asarray(estimate.weights)
+        if (previous_time is None or not 0 <= estimate.stamp <= previous_time + 1e-12
+                or speed.shape != (4,) or not np.isfinite(speed).all() or np.any(speed < 0)
+                or weights.shape != (4, 2) or not np.all((weights >= 0) & (weights <= 1))):
+            raise ValueError("invalid load estimator checkpoint measurement")
+    times = [time for time, _ in estimate.commands]
+    if times and (previous_time is None or not 0 <= times[0] <= times[-1] <= previous_time + 1e-12
+                  or np.any(np.diff(times) <= 0)
+                  or any(np.shape(duty) != (4,) or not np.all((np.asarray(duty) >= 0) &
+                             (np.asarray(duty) <= 1)) for _, duty in estimate.commands)):
+        raise ValueError("invalid load estimator checkpoint command history")
+
     for direction in state.directions:
         if ((direction.samples[-1][0] if direction.samples else None) != previous_time
             or direction.direction not in {"undecided", "entering", "exiting"}
@@ -127,6 +144,8 @@ def load_checkpoint(path: str | Path) -> Checkpoint:
                 tuple(map(measurement, sensor["pending"])),
                 None if sensor["detection"] is None else tuple(sensor["detection"]),
             )
+        if "load_estimate" in state:
+            state["load_estimate"] = EstimateState.from_snapshot(state["load_estimate"])
         checkpoint = Checkpoint(data["model_digest"], RunState(**state))
         return checkpoint
     except (KeyError, TypeError, ValueError) as error:

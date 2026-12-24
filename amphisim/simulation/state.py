@@ -7,6 +7,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from amphisim.control.attitude_priority import PriorityState
+from amphisim.control.load_estimate import EstimateState
 from amphisim.control.observations import SensorState
 from amphisim.core.types import BodyState, constant_array
 from amphisim.propeller.transition import DirectionState
@@ -50,6 +51,7 @@ class RunState:
     medium: MediumState | None = None
     priority: PriorityState = PriorityState()
     sensor: SensorState = SensorState()
+    load_estimate: EstimateState = EstimateState()
 
     def __post_init__(self) -> None:
         if isinstance(self.step, bool) or not isinstance(self.step, Integral) or self.step < 0:
