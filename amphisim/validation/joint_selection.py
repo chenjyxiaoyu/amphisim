@@ -1,5 +1,7 @@
 """S10 validate the evidence chain before emitting conditional conclusions."""
 from collections import Counter
+from dataclasses import replace, asdict
+import hashlib
 from pathlib import Path
 import shlex
 import subprocess
@@ -9,7 +11,8 @@ import numpy as np
 
 from amphisim.validation.contact_baseline import sha256
 from amphisim.validation.contact_control import INCLINED, read_json
-from amphisim.validation.joint import Case, ROOT, WAVE
+from amphisim.validation.joint import Case, ROOT, WAVE, design
+from amphisim.validation.joint_analysis import CELLS, contrasts, finer
 from amphisim.validation.paired_trials import write
 
 STAGES = (
@@ -99,16 +102,45 @@ def verify_previous(files,stages):
     return data
 
 
+def verify_design(cases, pairs, groups):
+    expected_groups = [tuple(replace(case,policy=p,controller=c).label for p,c in CELLS)
+                       for case in cases if case.policy=="legacy" and case.controller=="C0"]
+    if Counter(expected_groups)!=Counter(tuple(g["cells"]) for g in groups):
+        raise ValueError("missing or duplicate factorial comparison")
+    expected = [(a.label,b.label,factor) for b in cases for factor,a in contrasts(b)]
+    if Counter(expected)!=Counter((p["a"],p["b"],p["factor"]) for p in pairs):
+        raise ValueError("missing or duplicate pair")
+
+
 def verify_joint(folder,files,stages):
     path = folder/"pairs.json"
     pairs = read_json(path)
     source = Path(pairs["source"])
     plan = read_json(source/"plan.json")
+    cases = [replace(c,us=us,scale=scale) for us,scale in ((1000,1),(500,1),(1000,2),(250,1))
+             for c in design() if scale==1 or c.controller!="PID"]
+    if plan["cases"]!={c.label:asdict(c) for c in cases}:
+        raise ValueError("incomplete preregistration")
+    verify_design(cases,pairs["pairs"],pairs["groups"])
+    runner = "a95ccb9"
+    for name,digest in plan["sources"].items():
+        if sha256(Path(name))!=digest:
+            content = subprocess.check_output(["git","show",runner+":"+name])
+            if hashlib.sha256(content).hexdigest()!=digest:
+                raise ValueError(f"source mismatch {name}")
+    if plan["reused"]:
+        previous = Path(plan["command"][-1])/"plan.json"
+        if sha256(previous)!=plan["previous_plan"]:
+            raise ValueError("changed previous plan")
+        files[str(previous)] = plan["previous_plan"]
+        for name,digest in plan["reused"].items():
+            if pairs["rows"][name]["trial"]!=digest:
+                raise ValueError(f"changed reused trial {name}")
     expected = {folder/"events.csv":pairs["events"],folder/"refinement.json":pairs["refinement"],
                 source/"plan.json":pairs["plan"]}
     files[str(path)] = sha256(path)
     stages["S09"] = dict(folder=str(folder),command=command(plan["command"]),
-                         analysis=command(pairs["command"]),revision=plan["revision"])
+                         analysis=command(pairs["command"]),revision=plan["revision"],runner=runner)
     for filename,digest in plan["inputs"].items():
         expected[Path(filename)] = digest
     if set(plan["cases"])!=set(pairs["rows"]):
@@ -124,6 +156,8 @@ def verify_joint(folder,files,stages):
         expected[trial.with_name("native.npz")] = row["native"]
         expected[trial.with_name("initial.json")] = meta["initial"]
     refinement = read_json(folder/"refinement.json")
+    if set(refinement["comparisons"])!={c.label+"/"+axis for c in cases for axis,_ in finer(c)}:
+        raise ValueError("missing refinement comparison")
     for item in refinement["historical_M2"]["inputs"]:
         expected[Path(item["archive"])/"history.npz"] = item["native_sha256"]
     for item,digest in expected.items():

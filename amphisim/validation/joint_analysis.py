@@ -81,6 +81,9 @@ def summarize(case,folder):
     clocks(case,h)
     clock = model.clock
     t = h["t"]
+    if model.wet_step:
+        tau = actual["scenario"]["control"]["wet_detection_tau_s"]
+        np.testing.assert_allclose(model.wet_detection_alpha,-np.expm1(-clock.dt_s/tau))
     if record["last"]!=clock.intervals or len(t)!=clock.intervals+1:
         raise ValueError("incomplete recording")
     acceptance = record["acceptance"]
@@ -164,7 +167,10 @@ def contrasts(c):
         yield "delay",replace(c,delay_ms=0)
     if c.drive!="nominal":
         yield "drive",replace(c,drive="nominal")
-    if c.drive=="nominal" and not c.delay_ms or c.seed==17 and c.drive=="joint":
+        if c.drive=="joint":
+            yield "added_voltage_drop",replace(c,drive="G90")
+            yield "added_gain_drop",replace(c,drive="V90")
+    if (c.drive=="nominal" and not c.delay_ms) or c.seed==17:
         if c.policy!="legacy":
             yield "policy",replace(c,policy="legacy")
         if c.controller!="C0":

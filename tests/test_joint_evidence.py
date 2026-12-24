@@ -22,3 +22,11 @@ class JointEvidence(unittest.TestCase):
     def test_interaction_requires_every_cell(self):
         self.assertIsNone(interaction([3., 2., None, 1.]))
         self.assertEqual(interaction([3., 2., 4., 7.]), 4.)
+
+    def test_missing_factorial_cells_withdraw_selection(self):
+        from amphisim.validation.joint import Case
+        from amphisim.validation.joint_analysis import CELLS
+        from amphisim.validation.joint_selection import verify_design
+        cases = [Case("spectrum_coupled_exit", policy=p, controller=c) for p,c in CELLS]
+        with self.assertRaisesRegex(ValueError, "factorial"):
+            verify_design(cases, [], [])

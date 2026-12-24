@@ -157,7 +157,7 @@ def sample(model, state, points, rpm, time_s, advance):
                      memory_scale=water.memory_scale, coupled=water.coupled, background_clearance_m=h0,
                      vortex_reference_m=d_ref, ventilation=binding.ventilation, disk_wet_fraction=disk.wet_fraction,
                      contact_policy=model.contact_policy, disk_clearance=disk_h,
-                     quadrature=binding.grid.load_weights, air_load=air, load_target=load_targets(binding.grid, disk, binding.weighting),
+                     disk_grid=binding.grid, air_load=air, load_target=load_targets(binding.grid, disk, binding.weighting),
                      directional_memory=binding.directional_memory,
                      direction=[item.candidate.direction for item in directions])
     near = near_water.evaluate(water.near, background_clearance_m=h0, radius_m=radius,

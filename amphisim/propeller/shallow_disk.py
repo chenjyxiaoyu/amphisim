@@ -15,6 +15,18 @@ def targets(clearance, weights, band, depth, exponent=1., shallow=.01):
             or not np.isfinite(weights).all() or np.any(weights < 0)
             or not np.allclose(weights.sum(axis=1), 1., rtol=0, atol=1e-12)):
         raise ValueError("invalid shallow disk inputs")
+    return _integrate(h, weights, band, depth, exponent, shallow)
+
+
+def grid_targets(clearance, grid, band):
+    """DiskGrid owns the normalized, immutable quadrature."""
+    h = np.asarray(clearance)
+    if h.shape != grid.load_weights.shape[:2] or not np.isfinite(h).all():
+        raise ValueError("invalid disk samples")
+    return _integrate(h, grid.load_weights, band, grid.radius_m, 1., .01)
+
+
+def _integrate(h, weights, band, depth, exponent, shallow):
     wet = np.clip((band - h) / (2 * band), 0., 1.)
     immersion = np.clip(-h[..., None] / depth, 0., 1.)
     recovery = shallow + (1 - shallow) * immersion**exponent

@@ -7,7 +7,7 @@ from statistics import median
 import numpy as np
 
 from .contact_release import contact_weights, release_limit
-from .shallow_disk import targets, advance_weights
+from .shallow_disk import grid_targets, advance_weights
 
 from amphisim.propeller.entry import (Cavitation, VentilationParams, cavitation_diagnostic,
                                      density_target, ventilation_factor, ventilation_target, wet_fraction)
@@ -163,7 +163,7 @@ def evaluate(
     ventilation: VentilationParams | None = None,
     disk_wet_fraction=None, air_load=None, load_target=None,
     directional_memory: DirectionalMemory | None = None, direction=None,
-    contact_policy="legacy", disk_clearance=None, quadrature=None,
+    contact_policy="legacy", disk_clearance=None, disk_grid=None,
 ) -> TransitionLoads:
     """Evaluate hub loads at actual rpm; return memory separately for the next step."""
     rpm, h, ref, state = np.broadcast_arrays(np.asarray(rpm, dtype=float), np.asarray(clearance_m, dtype=float),
@@ -182,7 +182,7 @@ def evaluate(
         diagnostic = cavitation_diagnostic(ventilation, diagnostic_h, rpm, wet, radius_m=radius,
                                            gravity_mps2=gravity_mps2, water_density=propeller.water_density_kg_m3)
     if contact_policy == "shallow":
-        load_target, floor, cap = targets(disk_clearance, quadrature, band, radius)
+        load_target, floor, cap = grid_targets(disk_clearance, disk_grid, band)
     elif contact_policy not in ("legacy", "release"):
         raise ValueError("unknown contact policy")
     if load_target is None:
