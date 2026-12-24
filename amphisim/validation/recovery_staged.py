@@ -9,8 +9,8 @@ import shutil
 import numpy as np
 from amphisim.validation.recovery_followup import ROOT,OUT
 from amphisim.validation.shallow_refine import cases,levels
-from amphisim.validation.shallow_closed import run_one,Pair
-from amphisim.validation.shallow_inputs import source_identity
+from amphisim.validation.shallow_closed import prepared,Pair
+from amphisim.validation.shallow_inputs import source_identity, capture_trial
 from amphisim.validation.recovery_resolution import snapshot,compare
 from amphisim.validation.contact_baseline import sha256
 from amphisim.validation.contact_control import read_json
@@ -27,8 +27,8 @@ def encode(v):
     raise TypeError(type(v))
 
 
-def collect(case,identity):
-    folder = DEST/case.label
+def collect(case,identity,*,destination=DEST):
+    folder = destination/case.label
     folder.mkdir(exist_ok=True)
     saved = folder/"summary.json"
     if saved.exists():
@@ -41,12 +41,13 @@ def collect(case,identity):
                     loads={tuple(k):v for k,v in rec["loads"]},passed=rec["passed"],tilt=rec["tilt"])
     with TemporaryDirectory(dir=DEST) as tmp:
         path = ROOT/"physical/R06"/case.label
+        memory = None
         if not (path/"trial.json").exists():
             path = Path(tmp)/case.label
-            row = run_one((Path(tmp),case,identity))
-            if row["status"]!="complete":
-                raise ValueError(row)
-        s = snapshot(path)
+            model,common = prepared(case)
+            memory = {}
+            capture_trial(Path(tmp),case,model,common,identity,memory=memory)
+        s = snapshot(path,memory)
         shutil.copyfile(path/"trial.json",folder/"trial.json")
         shutil.copyfile(path/"initial.json",folder/"initial.json")
         np.savez_compressed(folder/"samples.npz",**s["states"])
@@ -87,7 +88,7 @@ def audit(args):
     return case.label
 
 
-def main():
+def main(workers=8):
     DEST.mkdir(exist_ok=True)
     selected = read_json(OUT/"selection.json")
     main_cases = [c for c in cases(ROOT) if c.controller!="PID"]
@@ -101,10 +102,13 @@ def main():
         raise ValueError("input changed")
     write(path,plan)
     main_cases.sort(key=lambda c:(not (ROOT/"physical/R06"/levels(c)[0].label).exists(),c.drive!="joint"))
-    with ProcessPoolExecutor(8) as pool:
+    with ProcessPoolExecutor(workers) as pool:
         for label in pool.map(audit,[(c,identity,selected[c.label]) for c in main_cases]):
             print("verified",label,flush=True)
 
 
 if __name__=="__main__":
-    main()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--workers",type=int,default=8)
+    main(parser.parse_args().workers)

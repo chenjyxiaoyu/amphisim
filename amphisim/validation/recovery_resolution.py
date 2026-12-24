@@ -10,17 +10,22 @@ from amphisim.validation.paired_trials import write
 from amphisim.validation.recovery_archive import components
 from amphisim.validation.recovery_motion import measure
 from amphisim.validation.shallow_closed import Pair
-from amphisim.validation.shallow_inputs import verify_native
+from amphisim.validation.shallow_inputs import verify_native, verify_samples
 from amphisim.validation.shallow_matrix import write_csv
 
 
-def snapshot(folder):
+def snapshot(folder, memory=None):
     record = read_json(folder/"trial.json")
     case = Pair(**record["case"])
     if (folder.name!=case.label or record["clock"]["dt_s"]!=case.us/1e6 or
             record["point_count"]!=48*case.scale**2):
         raise ValueError("resolution mismatch")
-    h = verify_native(folder,record)
+    if memory is None:
+        h = verify_native(folder,record)
+    else:
+        if record["status"]!="complete" or record["ids"]!=["M1","M2","M3","M4"]:
+            raise ValueError("incomplete in-memory trial")
+        h = verify_samples(memory,record)
     clocks(case,h)
     t = h["t"]
     loads = {}

@@ -55,6 +55,10 @@ def verify_native(folder, record, *, ids=("M1","M2","M3","M4")):
         raise ValueError("frozen input identity mismatch")
     with np.load(native,allow_pickle=False) as data:
         h = dict(data)
+    return verify_samples(h, record)
+
+
+def verify_samples(h, record):
     t, points = h["t"], h["disk_point_clearance_m"]
     count = record["point_count"]
     if (points.shape!=(len(t),4,count) or h["disk_offset_B"].shape!=(4,count,3)
@@ -69,7 +73,7 @@ def verify_native(folder, record, *, ids=("M1","M2","M3","M4")):
     return h
 
 
-def capture_trial(output, case, model=None, common=None, identity=None):
+def capture_trial(output, case, model=None, common=None, identity=None, *, memory=None):
     folder = output/case.label
     folder.mkdir(parents=True,exist_ok=True)
     model = model_for(case) if model is None else model
@@ -107,11 +111,14 @@ def capture_trial(output, case, model=None, common=None, identity=None):
                  shaft_residual_Nm=np.asarray(shaft_residuals[:count]))
     h["interval_valid"] = np.arange(count)<count-1
     native = folder/"native.npz"
-    np.savez_compressed(native, **h)
+    if memory is None:
+        np.savez_compressed(native, **h)
+    else:
+        memory.update(h)
     row = dict(case=asdict(case),status=result.status,last=result.last_valid_step,
                final_state_step=None if result.final_state is None else result.final_state.step,
                manifest=result.manifest,trim=asdict(trim),ids=model.geometry.rotor_ids,
-               clock=asdict(model.clock),native=sha256(native),initial=sha256(folder/"initial.json"),
+               clock=asdict(model.clock),native=sha256(native) if memory is None else None,initial=sha256(folder/"initial.json"),
                point_count=0 if not points else clearance.shape[-1],acceptance=result.report.acceptance,
                failure=None if result.report.failure is None else asdict(result.report.failure))
     if identity is not None:
