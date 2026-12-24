@@ -6,12 +6,9 @@ from statistics import median
 
 import numpy as np
 
-from .contact_release import contact_weights, release_limit
-from .shallow_disk import grid_targets, advance_weights
+from .contact import ContactSample
 
-from amphisim.propeller.entry import (Cavitation, VentilationParams, cavitation_diagnostic,
-                                     density_target, ventilation_factor, ventilation_target, wet_fraction)
-from amphisim.propeller.exit import ExitCurve
+from amphisim.propeller.entry import Cavitation, VentilationParams, cavitation_diagnostic, wet_fraction
 
 if TYPE_CHECKING:
     from amphisim.propeller.model import PropellerMap
@@ -156,14 +153,14 @@ class DirectionalMemory:
 
 
 def evaluate(
-    propeller: "PropellerMap", curve: ExitCurve, rpm, reference_rpm, regime,
+    propeller: "PropellerMap", curve, rpm, reference_rpm, regime,
     clearance_m, dt_s: float, *, gravity_mps2: float = 9.80665,
     strategy: str = "edge", previous_weight=None, memory_scale: float = 0.0, coupled: bool = False,
     background_clearance_m=None, vortex_reference_m=0.0,
     ventilation: VentilationParams | None = None,
     disk_wet_fraction=None, air_load=None, load_target=None,
     directional_memory: DirectionalMemory | None = None, direction=None,
-    contact_policy="legacy", disk_clearance=None, disk_grid=None,
+    contact=None, disk_clearance=None, disk_grid=None,
 ) -> TransitionLoads:
     """Evaluate hub loads at actual rpm; return memory separately for the next step."""
     rpm, h, ref, state = np.broadcast_arrays(np.asarray(rpm, dtype=float), np.asarray(clearance_m, dtype=float),
@@ -175,73 +172,25 @@ def evaluate(
     exit_h = h - vortex_reference_m if coupled else (h if background_clearance_m is None else background_clearance_m)
     exit_h = np.broadcast_to(exit_h, rpm.shape)
     diagnostic = None
-    beta = None
     if ventilation is not None:
         diagnostic_h = np.where(state == "exiting", exit_h, h)
         wet = np.where(state == "dry", 0, wet_fraction(diagnostic_h, band))
         diagnostic = cavitation_diagnostic(ventilation, diagnostic_h, rpm, wet, radius_m=radius,
                                            gravity_mps2=gravity_mps2, water_density=propeller.water_density_kg_m3)
-    if contact_policy == "shallow":
-        load_target, floor, cap = grid_targets(disk_clearance, disk_grid, band)
-    elif contact_policy not in ("legacy", "release"):
-        raise ValueError("unknown contact policy")
-    if load_target is None:
-        exit_weight, fr, outside = curve.target(exit_h, ref, radius_m=radius, gravity_mps2=gravity_mps2,
-                                                band_m=band, strategy=strategy)
-        if ventilation is None:
-            entry, entry_outside = density_target(h, radius, band, propeller.air_density_kg_m3, propeller.water_density_kg_m3)
-        else:
-            beta = ventilation_factor(ventilation, h, radius)
-            entry = ventilation_target(ventilation, h, wet, diagnostic, radius_m=radius,
-                                       air_density=propeller.air_density_kg_m3, water_density=propeller.water_density_kg_m3, factor=beta)
-            beta = np.where(state == "entering", beta, 1.)
-            entry_outside = np.zeros_like(rpm, dtype=bool)
-        scalar = np.where(state == "submerged", 1.0, np.where(state == "dry", 0.0, wet_fraction(h, band)))
-        scalar = np.where(state == "entering", entry, scalar)
-        if np.any(state == "undecided"):
-            if disk_wet_fraction is None:
-                raise ValueError("undecided direction requires a geometric disk wet fraction")
-            disk = np.broadcast_to(np.asarray(disk_wet_fraction, dtype=float), rpm.shape)
-            if not np.isfinite(disk).all() or np.any((disk < 0) | (disk > 1)):
-                raise ValueError("invalid disk wet fraction")
-            scalar = np.where(state == "undecided", disk, scalar)
-        target = np.where((state == "exiting")[..., None], exit_weight, scalar[..., None])
-        target = np.broadcast_to(target, (*rpm.shape, 2)).copy()
-    else:
-        target = np.asarray(load_target, dtype=float)
-        if target.shape != (*rpm.shape, 2) or not np.isfinite(target).all() or np.any((target < 0) | (target > 1)):
-            raise ValueError("invalid disk load target")
-        fr = np.zeros_like(rpm)
-        outside = entry_outside = np.zeros_like(rpm, dtype=bool)
-    if contact_policy == "shallow":
-        used, next_weight = advance_weights(target, floor, cap, previous_weight, dt=dt_s,
-                                            radius=radius, gravity=gravity_mps2, scale=memory_scale)
-    elif contact_policy == "release":
-        limit = release_limit(disk_clearance.min(axis=1), band)
-        target = np.minimum(target, limit[:, None])
-        used, next_weight = contact_weights(target, previous_weight, h, radius, gravity_mps2,
-                                             dt_s, memory_scale, limit)
-    elif directional_memory is not None:
-        used, next_weight = directional_memory.evaluate(
-            target, previous_weight, state if direction is None else direction, h, radius, gravity_mps2, dt_s,
-        )
-    elif not coupled or memory_scale == 0 or previous_weight is None:
-        used = target.copy()
-        next_weight = target.copy()
-    else:
-        previous = np.asarray(previous_weight, dtype=float)
-        if previous.shape != target.shape or not np.isfinite(previous).all() or np.any((previous < 0) | (previous > 1)):
-            raise ValueError("previous rotor weights must match the target shape and lie in [0, 1]")
-        ceiling = np.clip(2 * (1 - np.maximum(h, 0) / radius), 0, 1)
-        used = np.minimum(previous, ceiling[..., None])
-        tau = memory_scale * np.sqrt(radius / gravity_mps2) * (0.25 + 0.5 * (target > used))
-        next_weight = used + (target - used) * (-np.expm1(-dt_s / tau))
+    if contact is None:
+        # Direct curve evaluations outside a prepared simulation.
+        from . import hub_curve as contact
+    sample = ContactSample(rpm, h, ref, state, exit_h, dt_s, gravity_mps2, previous_weight,
+                           memory_scale, coupled, disk_clearance, disk_grid, disk_wet_fraction,
+                           diagnostic, direction, directional_memory, load_target)
+    result = contact.weights(sample, propeller, curve, strategy, ventilation)
+    used = result.used
     air = propeller.lookup(rpm, "air") if air_load is None else air_load
     water = propeller.lookup(rpm, "water")
     return TransitionLoads(air.T_N + used[..., 0] * (water.T_N - air.T_N),
                            air.Q_Nm + used[..., 1] * (water.Q_Nm - air.Q_Nm),
-                           target, used, next_weight, fr, outside, air.rpm_clipped,
-                           entry_outside & (state == "entering"), diagnostic, beta)
+                           result.target, used, result.next_weight, result.fr, result.outside, air.rpm_clipped,
+                           result.entry_outside & (state == "entering"), diagnostic, result.ventilation)
 
 
 def vortex_targets(reference_rpm, background_clearance, detection_clearance, *, radius, band,

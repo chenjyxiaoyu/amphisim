@@ -23,6 +23,7 @@ from amphisim.control.allocation import PriorityAllocation, x_pid_mixer
 from amphisim.control.command import AirCommand, AirCommandMap, PriorityCommandMap, hold_duty
 from amphisim.control.attitude_priority import AttitudePriority
 from amphisim.control.controller import AirPID
+from amphisim.control.load_aware import RotorLoadEstimator
 from amphisim.control.observations import LimitedSensor, Observation, sample_ideal
 from amphisim.core.clock import FixedClock
 from amphisim.core.types import BodyState, LoadTerms, Reference, constant_array
@@ -43,7 +44,7 @@ from amphisim.propeller.near_water import NearWaterTable
 from amphisim.simulation.water import WaterModels
 from amphisim.hydrodynamics.hull_loads import CentralHull, evaluate_central
 from amphisim.propeller.disk import DiskGrid, still_water_wetting
-from amphisim.propeller.entry import VentilationParams, density_target
+from amphisim.propeller.entry import VentilationParams
 from amphisim.propeller.transition import classify, evaluate
 
 from amphisim.vehicle.assembly import angular_damping_term, pulse_term
@@ -65,8 +66,7 @@ _IMPLEMENTATIONS: Mapping[Capability, Implementation] = MappingProxyType({
     ("control_mode", "fixed_duty"): hold_duty,
     ("control_mode", "air_pid"): AirPID.compute,
     ("control_mode", "pid"): AirPID.compute,
-    ("control_mode", "attitude_priority"): AttitudePriority.request,
-    ("control_mode", "wet_switch"): AttitudePriority.request,
+    ("control_mode", "load_aware"): AttitudePriority.request,
     ("allocation", "bus_checked"): PriorityAllocation.from_geometry,
     ("horizontal_position_hold", True): AttitudePriority.request,
     ("observation_mode", "limited"): LimitedSensor.sample,
@@ -95,7 +95,6 @@ _STILL_IMPLEMENTATIONS = {
     ("transition.depth_law", "edge"): evaluate,
     ("transition.depth_law", "linear"): evaluate,
     ("transition.entry_model", "ventilation"): VentilationParams,
-    ("transition.entry_model", "density_curve"): density_target,
     ("transition.ventilation", "typical"): VentilationParams,
     ("transition.ventilation", "full"): VentilationParams,
     ("transition.cavitation", "on"): VentilationParams,
@@ -161,15 +160,16 @@ def _requested(snapshot: dict, *, fixed_duty: bool = False) -> tuple[Capability,
             result.append((key, models[key]))
         if scenario["hull_hydro_model"] == "sectional":
             result.append(("rotational_inertia", models["rotational_inertia"]))
-        transition = scenario["transition"]
-        if scenario["crossing"] == "exit" or models["direction"] == "local":
-            result.append(("transition.depth_law", transition["depth_law"]))
-        if scenario["crossing"] == "entry" or models["direction"] == "local":
-            result.append(("transition.entry_model", transition["entry_model"]))
-        if transition["entry_model"] == "ventilation":
-            for key in ("ventilation", "cavitation"):
-                if transition[key] != "off":
-                    result.append((f"transition.{key}", transition[key]))
+        if scenario["contact_model"] == "hub_curve":
+            transition = scenario["transition"]
+            if scenario["crossing"] == "exit" or models["direction"] == "local":
+                result.append(("transition.depth_law", transition["depth_law"]))
+            if scenario["crossing"] == "entry" or models["direction"] == "local":
+                result.append(("transition.entry_model", transition["entry_model"]))
+            if transition["entry_model"] == "ventilation":
+                for key in ("ventilation", "cavitation"):
+                    if transition[key] != "off":
+                        result.append((f"transition.{key}", transition[key]))
     dry = trim == "air_symmetric" and models["static_map"] in ("tabulated","bemt_residual_v1") and not any(
         key in {"water_surface.mode", "blade_film_inertia", "blade_film_torque"} for key, _ in result
     )
@@ -242,12 +242,9 @@ class PreparedModel:
     priority: Callable | None = None
     priority_command: PriorityCommandMap | None = None
     sensor: LimitedSensor | None = None
-    uses_exit_weights: bool = False
     source_snapshot_json: str = "{}"
     controller_map: PropellerMap | None = None
-    contact_policy: str = "legacy"
-    load_estimator: object | None = None
-    freeze_positive_integral: bool = False
+    load_estimator: RotorLoadEstimator | None = None
     controller_powertrain: SharedBus | None = None
 
     def manifest(self) -> dict:
@@ -275,13 +272,15 @@ class PreparedModel:
                     "retained_water": "local_sample_difference" if water.background_rate else "local_continuous",
                 }
             result["model_digest"] = self.model_digest
+        result["controller_id"] = ("load_aware" if self.priority is not None else
+                                   "pid" if self.pid is not None else "fixed_duty")
+        if self.wet_step is not None:
+            result["contact_model"] = self.configuration["scenario"]["contact_model"]
         result["observations"] = {
             "body_and_shaft": "ideal_committed_state" if self.sensor is None else "simulated_timestamped_sensor",
             "medium": "filtered_detection_surface_hub_clearance" if self.sensor is None else "filtered_simulated_wet_switch",
-            "command_weights": (
-                "ideal_exiting_rotor_weights" if self.uses_exit_weights
-                else "pure_medium_by_detection"
-            ),
+            "command_weights": ("not_applicable" if self.priority is None and self.pid is None
+                                else "air" if self.wet_step is None else "pure_medium_by_detection"),
             "control_hydrostatics": "calm_estimate" if self.priority is not None or self.sensor is not None
                 else "current_distributed_buoyancy",
         }
@@ -289,11 +288,10 @@ class PreparedModel:
             result["observations"]["sensor_timing"] = self.sensor.settings(self.clock.dt_s)
         if self.load_estimator is not None:
             result["observations"]["command_weights"] = {
-                "policy": self.load_estimator.mode,
-                "nominal_prior": self.load_estimator.prior,
+                "policy": "load_aware",
+                "nominal_prior": "disk", "nominal_grid": list(DEFAULT_DISK_RESOLUTION),
                 "weight_filter_s": self.load_estimator.tau_s,
                 "inputs": "observed_pose_and_shaft_speed_past_duty",
-                "freeze_positive_integral": self.freeze_positive_integral,
             }
         return result
 
@@ -312,9 +310,10 @@ def prepare(
     plant_trial: dict | None = None,
     plant_interpolation: str | None = None,
     controller_interpolation: str | None = None,
-    disk_weighting: str = "legacy",
+    disk_weighting: str = "model",
     disk_resolution: tuple[int, int] = DEFAULT_DISK_RESOLUTION,
     directional_memory: DirectionalMemory | None = None,
+    shallow_channels: tuple[dict, dict] | None = None,
 ) -> PreparedModel:
     """Bind stateless implementations to constants. Each run owns its mutable state."""
     if resources == "" or Path(resources).resolve() != config.resource_root:
@@ -327,9 +326,14 @@ def prepare(
         raise ValueError("experiment_name must be a safe ID distinct from scenario_id")
     scenario = snapshot["scenario"]
     wet = scenario["crossing"] != "hover" or scenario["near_water_model"] != "off"
+    if shallow_channels is not None and (not wet or scenario["contact_model"] != "disk_shallow"):
+        raise ValueError("shallow channel overrides require a wet disk_shallow model")
     registry = dict(_IMPLEMENTATIONS)
     if wet:
         registry.update(_STILL_IMPLEMENTATIONS)
+        contact = _contact_model(scenario["contact_model"])
+        if scenario["contact_model"] == "hub_curve":
+            registry[("transition.entry_model", "density_curve")] = contact.density_target
     if implementations is not None:
         bound_wet = _STILL_IMPLEMENTATIONS.keys() - {
             ("motion_mode", "heave"), ("trim", "symmetric"), ("control_mode", "pid"),
@@ -418,8 +422,11 @@ def prepare(
     priority = priority_command = None
     sensor = None
     if not fixed_duty and scenario["observation_mode"] == "limited":
-        sensor = LimitedSensor(**scenario.get("limited_sensor", {}))
-    if mode in ("pid", "air_pid", "attitude_priority", "wet_switch") and (
+        settings = dict(scenario.get("limited_sensor", {}))
+        if mode == "load_aware":
+            settings.setdefault("max_age_s", .008)
+        sensor = LimitedSensor(**settings)
+    if mode in ("pid", "air_pid", "load_aware") and (
         propeller_map is not None or registry[("control_mode", mode)] is _IMPLEMENTATIONS[("control_mode", mode)]
     ):
         if propeller_map is None:
@@ -529,9 +536,9 @@ def prepare(
     }
     if table_source is not None:
         sources["static_table"] = table_source
-    if disk_weighting not in ("legacy", "area", "radial"):
+    if disk_weighting not in ("model", "area", "radial"):
         raise ValueError("unknown disk load weighting")
-    if disk_weighting != "legacy" or disk_resolution != DEFAULT_DISK_RESOLUTION or directional_memory is not None:
+    if disk_weighting != "model" or disk_resolution != DEFAULT_DISK_RESOLUTION or directional_memory is not None:
         if not wet:
             raise ValueError("disk load options require a wet runtime")
         sources["disk_loads"] = {"weighting": disk_weighting, "resolution": disk_resolution,
@@ -557,7 +564,12 @@ def prepare(
             env["atmospheric_pressure_Pa"], env["vapor_pressure_Pa"], transition["critical_cavitation"],
             transition["ventilation"], transition["cavitation"] != "off",
         )
-        curve, exit_source = load_exit_calibration(config.resource_root)
+        if scenario["contact_model"] == "hub_curve":
+            curve, exit_source = load_exit_calibration(config.resource_root)
+        else:
+            if disk_weighting != "model" or directional_memory is not None:
+                raise ValueError("disk_shallow owns its disk integration and memory")
+            curve, exit_source = None, {"active": False}
         near, near_source = load_near_water_calibration(
             config.resource_root, scenario["near_water_model"], env["air_density_kg_m3"],
             calibration_id=scenario["near_water_calibration"],
@@ -566,15 +578,26 @@ def prepare(
         sources["near_water_source"].update(near_source)
         disk_grid = DiskGrid.build(shaft_layout.axis_B, propeller_map.params.D / 2, propeller_map.params.hubR,
                                    rings=disk_resolution[0], sectors=disk_resolution[1])
+        if scenario["contact_model"] == "disk_shallow":
+            user = scenario.get("shallow_recovery")
+            configs = (user, user) if shallow_channels is None else shallow_channels
+            if len(configs) != 2:
+                raise ValueError("two shallow recovery channels are required")
+            channels = tuple(contact.Recovery.from_config(item) for item in configs)
+            contact = contact.DiskShallow.bind(channels, disk_grid.radius_m, propeller_map.params.band_m)
+            sources["shallow_recovery"] = dict(
+                version="disk_recovery_v1", channels=[asdict(channel) for channel in channels],
+                grid=list(disk_resolution), memory_scale=0.)
         water = _water_models(snapshot, config.resource_root, displacement, geometry, propeller_map, near, disk_grid)
+        if scenario["contact_model"] == "disk_shallow" and water is not None:
+            sources["shallow_recovery"]["memory_scale"] = water.memory_scale
         still = StillWaterBindings(
             CentralHull(hull["displacement_m3"], hull["central_height_m"] / 2,
                         hull["water_drag_area_m2"] * scenario["hydro_drag_scale"],
                         hull["air_drag_area_m2"],
                         hull["added_mass_coefficient"] * scenario["added_mass_scale"],
                         hull["film_coefficient"], env["water_density_kg_m3"], env["air_density_kg_m3"]),
-            curve,
-            disk_grid,
+            contact, curve, disk_grid,
             transition["depth_law"], ventilation, scenario["hull_film_model"] == "empirical",
             water, sample if water is None else wave_evaluation, disk_weighting, directional_memory,
         )
@@ -584,7 +607,7 @@ def prepare(
             curve = still.curve
             inputs = {"config": snapshot, "runtime": "still_water_v1", "fixed_duty": fixed_duty,
                       "static_map_sha256": propeller_map.source_sha256,
-                      "exit_curve": [curve.fr_train, curve.x.tolist(), curve.thrust_weight.tolist(),
+                      "exit_curve": None if curve is None else [curve.fr_train, curve.x.tolist(), curve.thrust_weight.tolist(),
                                      curve.torque_weight.tolist()]}
             if still.water is not None:
                 inputs.update(runtime="wave_crossing_v1", background=still.water.spectrum_snapshot(), wake_stride=clock.wake_stride)
@@ -592,12 +615,20 @@ def prepare(
                     near = still.water.near
                     inputs["near_water"] = [near.height_ratio.tolist(), near.disk_loading.tolist(), near.gains.tolist()]
             if priority is not None or sensor is not None:
-                inputs["control_runtime"] = "priority_control_v1"
+                inputs["control_runtime"] = "load_aware_disk_v1" if priority is not None else "pid_limited_v1"
             if "disk_loads" in sources:
                 inputs["disk_loads"] = sources["disk_loads"]
             if plant != nominal or controller_interpolation is not None or plant_interpolation is not None:
                 inputs.update(controller=nominal, plant=sources["propulsion_sides"]["plant"])
+            if "shallow_recovery" in sources:
+                inputs["shallow_recovery"] = sources["shallow_recovery"]
             digest = sha256(json.dumps(inputs, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    estimator = None
+    if priority is not None and wet:
+        if sensor is None:
+            raise ValueError("load_aware requires limited observations")
+        estimator = _prepare_load_aware(controller_map, controller_powertrain, geometry, shaft_layout,
+                                env["water_surface"]["mode"] != "still")
     return PreparedModel(
         config, experiment_name, _freeze(snapshot),
         MappingProxyType({key: registry[key] for key in required}), clock,
@@ -616,10 +647,50 @@ def prepare(
         partial(pulse_term, start_s=scenario["pulse_start_s"], duration_s=scenario["pulse_duration_s"],
                 moment_xy_B=(scenario["pulse_roll_Nm"], scenario["pulse_pitch_Nm"])),
         still, heave, -expm1(-clock.dt_s / scenario["control"]["wet_detection_tau_s"]) if wet or sensor is not None else 0.0, digest, priority, priority_command, sensor,
-        mode == "attitude_priority" and sensor is None and scenario["crossing"] == "exit"
-        and disk_weighting == "legacy" and directional_memory is None,
-        json.dumps(sources, allow_nan=False), controller_map, controller_powertrain=controller_powertrain,
+        json.dumps(sources, allow_nan=False), controller_map, estimator, controller_powertrain,
     )
+
+
+def _contact_model(name):
+    """Resolve only the chosen implementation, once per preparation."""
+    try:
+        if name == "hub_curve":
+            from amphisim.propeller import hub_curve
+            return hub_curve
+        if name == "disk_shallow":
+            from amphisim.propeller import disk_shallow
+            return disk_shallow
+    except ImportError as exc:
+        raise ValueError(f"contact_model {name!r} unavailable: {exc}") from exc
+    raise ValueError(f"unknown contact_model {name!r}")
+
+
+def _prepare_load_aware(prop, nominal, geometry, layout, waves):
+    """Bind only nominal data. The physical disk and plant trial are deliberately absent."""
+    radius = prop.params.D / 2
+    grid = DiskGrid.build(layout.axis_B, radius, prop.params.hubR,
+                          rings=DEFAULT_DISK_RESOLUTION[0], sectors=DEFAULT_DISK_RESOLUTION[1])
+
+    def drive_solver(bus):
+        def solve_drive(duty, speed):
+            solved = solve_shared_bus(duty, speed, bus)
+            return solved.drive_Nm, solved.current_limited
+        return solve_drive
+
+    buses = [nominal]
+    for scale in (.9, 1.1):
+        motors = tuple(replace(motor, esc_gain=min(1., motor.esc_gain * scale))
+                       for motor in nominal.motor_params)
+        battery = replace(nominal.battery, open_circuit_voltage_V=nominal.battery.open_circuit_voltage_V * scale)
+        buses.append(SharedBus(nominal.rotor_ids, motors, battery))
+
+    def torque(speed):
+        rpm = speed * 30 / np.pi
+        return prop.lookup(rpm, "air").Q_Nm, prop.lookup(rpm, "water").Q_Nm
+
+    return RotorLoadEstimator(geometry.hub_arm_B, grid.offset_B, radius, prop.params.band_m,
+                         nominal.shaft_inertia_kg_m2, torque, tuple(map(drive_solver, buses)),
+                         water_uncertainty_m=radius if waves else 0.)
 
 
 def _water_models(snapshot, root, displacement, geometry, prop, near, disk_grid):

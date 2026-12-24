@@ -11,7 +11,7 @@ from amphisim.propeller.contact_release import contact_weights, release_limit
 from amphisim.propeller.exit import FR_STRATEGY_RANGE
 from amphisim.validation.contact_baseline import sha256
 from amphisim.validation.contact_control import integrate, read_json
-from amphisim.validation.contact_permissions import models
+from amphisim.validation.contact_inputs import nominal_plant, verify_plant
 from amphisim.validation.contact_closed import WAVE, make_model
 from amphisim.validation.paired_trials import write
 
@@ -54,8 +54,7 @@ def load(source, replay, name):
 
 
 def protocol(h, trial, model):
-    if model.model_digest != trial["manifest"]["model_digest"]:
-        raise ValueError("prepared model differs from frozen history")
+    verify_plant(model, trial["manifest"])
     t, hub = h["t"], h["height_local_m"]
     dt = model.clock.dt_s
     radius = model.propeller_map.params.D / 2.
@@ -86,7 +85,7 @@ def release(output, source, replay):
                          "total", "target_original", "target", "used", "next"))
         for name, chosen, bounds in (("H15", "M1", (3.820, 3.934)), ("CW15", "M2", (4.689, 4.889))):
             h, trial = load(source, replay, name)
-            model = models(Path.cwd())[0] if name == "H15" else make_model(Path.cwd(), WAVE, "W", .001, 1., 15)
+            model = nominal_plant(Path.cwd()) if name == "H15" else make_model(Path.cwd(), WAVE, "W", .001, 1., 15)
             t, hub, r, g, band, dt, scale, base, contrast = protocol(h, trial, model)
             hmin = h["disk_point_clearance_m"].min(axis=2)
             gate = release_limit(hmin, band)
@@ -133,7 +132,7 @@ def release(output, source, replay):
 
 def exposure(output, source, replay):
     h, trial = load(source, replay, "H15")
-    model, _ = models(Path.cwd())
+    model = nominal_plant(Path.cwd())
     t, hub, r, g, band, dt, scale, _, contrast = protocol(h, trial, model)
     curve = model.wet_step.curve
     clearance = hub - h["vortex_reference_depth_m"]

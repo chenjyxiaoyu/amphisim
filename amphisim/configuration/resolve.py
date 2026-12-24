@@ -110,10 +110,34 @@ class ScenarioResolver:
         merge(scenario, base, sources, origins["scenario"], "scenario")
         patch = {} if overrides is None else overrides
         validate_shape(patch, SCENARIO, "scenario", fail, partial=True)
+        selected = patch.get("shallow_recovery", {})
+        original = scenario.get("shallow_recovery", {})
+        if "law" in selected and selected["law"] != original.get("law"):
+            scenario.pop("shallow_recovery", None)
+            for field in original:
+                sources.pop(f"scenario.shallow_recovery.{field}", None)
         merge(scenario, patch, sources, "overrides", "scenario")
         if scenario["id"] != scenario_id or scenario["schema_version"] != 1:
             field = "id" if scenario["id"] != scenario_id else "schema_version"
             fail(f"scenario.{field}", "override must preserve the selected ID and schema version")
+        if "contact_model" not in scenario:
+            merge(scenario, {"contact_model": "hub_curve"}, sources, "default", "scenario")
+        if "shallow_recovery" in scenario:
+            path = "scenario.shallow_recovery"
+            recovery = scenario["shallow_recovery"]
+            if scenario["contact_model"] != "disk_shallow":
+                fail(path, "requires disk_shallow")
+            validate_shape(recovery, SCENARIO["shallow_recovery?"], path, fail)
+            if (recovery["law"] == "power") != ("exponent" in recovery):
+                fail(path, "only power requires exponent")
+            if (recovery["depth_ratio"] <= 0 or not 0 <= recovery["shallow_factor"] <= 1
+                    or recovery.get("exponent", 1) <= 0):
+                fail(path, "invalid recovery parameter")
+        if scenario["control_mode"] == "load_aware":
+            if patch.get("observation_mode", "limited") != "limited":
+                fail("scenario.observation_mode", "load_aware requires limited observations")
+            if scenario["observation_mode"] != "limited":
+                merge(scenario, {"observation_mode": "limited"}, sources, "load_aware", "scenario")
         cli = {} if cli_options is None else cli_options
         validate_shape(cli, {key + "?": NUMBER for key in CLI_FIELDS}, "cli", fail)
         for key, value in cli.items():
@@ -203,6 +227,11 @@ class ScenarioResolver:
     @staticmethod
     def _inactive(scenario):
         inactive = {}
+        if scenario["crossing"] == "hover" and scenario["near_water_model"] == "off":
+            inactive["scenario.contact_model"] = "air-only hover"
+        if scenario["contact_model"] == "disk_shallow":
+            inactive["scenario.transition.depth_law"] = "disk_shallow uses local immersion"
+            inactive["scenario.transition.ventilation"] = "unloading is included in disk_shallow"
         if scenario["near_water_model"] == "off":
             inactive["scenario.near_water_calibration"] = "near_water_model is off"
         if not scenario["horizontal_position_hold"]:

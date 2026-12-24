@@ -11,7 +11,7 @@ from amphisim.core.types import LoadTerms
 from amphisim.hydrodynamics.hull_loads import CentralHull, CentralLoads, evaluate_central
 from amphisim.propeller.disk import DiskGrid, DiskWetting, load_targets, still_water_wetting
 from amphisim.propeller.entry import Cavitation, VentilationParams
-from amphisim.propeller.exit import ExitCurve
+from amphisim.propeller.contact import ContactModel
 from amphisim.propeller.transition import DirectionalMemory, DirectionSample, TransitionLoads, classify, evaluate
 from amphisim.simulation.water import WaterModels, WaterStep, sample as sample_water
 from amphisim.simulation.state import MediumState
@@ -20,14 +20,15 @@ from amphisim.simulation.state import MediumState
 @dataclass(frozen=True, slots=True)
 class StillWaterBindings:
     hull: CentralHull
-    curve: ExitCurve
+    contact: ContactModel
+    curve: object | None
     grid: DiskGrid
     depth_law: str
     ventilation: VentilationParams | None
     empirical_film: bool
     water: WaterModels | None
     evaluate: Callable
-    weighting: str = 'legacy'
+    weighting: str = 'model'
     directional_memory: DirectionalMemory | None = None
 
 
@@ -95,6 +96,7 @@ def sample(model, state, points, rpm, time_s, advance):
                      [item.regime for item in directions], clearance[:count], model.clock.dt_s,
                      gravity_mps2=model.dry_body.gravity_mps2, strategy=binding.depth_law,
                      ventilation=binding.ventilation, disk_wet_fraction=disk.wet_fraction[:count],
+                     contact=binding.contact, disk_grid=binding.grid, disk_clearance=disk_points[:count, :, 2],
                      load_target=None if target is None else target[:count],
                      previous_weight=None if previous is None else previous[:count],
                      directional_memory=binding.directional_memory,

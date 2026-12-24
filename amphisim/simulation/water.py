@@ -156,7 +156,7 @@ def sample(model, state, points, rpm, time_s, advance):
                      gravity_mps2=gravity, strategy=binding.depth_law, previous_weight=previous.weights,
                      memory_scale=water.memory_scale, coupled=water.coupled, background_clearance_m=h0,
                      vortex_reference_m=d_ref, ventilation=binding.ventilation, disk_wet_fraction=disk.wet_fraction,
-                     contact_policy=model.contact_policy, disk_clearance=disk_h,
+                     contact=binding.contact, disk_clearance=disk_h,
                      disk_grid=binding.grid, air_load=air, load_target=load_targets(binding.grid, disk, binding.weighting),
                      directional_memory=binding.directional_memory,
                      direction=[item.candidate.direction for item in directions])

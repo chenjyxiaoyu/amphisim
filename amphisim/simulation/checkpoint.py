@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from amphisim.control.attitude_priority import PriorityState
-from amphisim.control.load_estimate import EstimateState
+from amphisim.control.load_aware import EstimateState
 from amphisim.control.observations import Measurement, Observation, SensorState
 from amphisim.core.types import BodyState
 from amphisim.environment.wake_grid import WakeFrame

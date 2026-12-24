@@ -97,7 +97,7 @@ def still_water_wetting(grid: DiskGrid, R_WB: ArrayLike, hub_clearance_m: ArrayL
 
 
 def load_targets(grid, wetting, weighting):
-    if weighting == "legacy":
+    if weighting == "model":
         return None
     if weighting == "area":
         return np.repeat(wetting.wet_fraction[:, None], 2, axis=1)

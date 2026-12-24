@@ -36,9 +36,7 @@ class EstimateState:
 
 
 @dataclass(frozen=True, slots=True)
-class LoadEstimator:
-    mode: str
-    prior: str
+class RotorLoadEstimator:
     hub_arm_B: np.ndarray
     offsets_B: np.ndarray
     radius: float
@@ -46,7 +44,6 @@ class LoadEstimator:
     inertia: np.ndarray
     torque_endpoints: object
     drives: tuple
-    edge_target: object
     water_uncertainty_m: float = 0.
     tau_s: float = .024
     threshold_rpm: float = 30.
@@ -58,8 +55,6 @@ class LoadEstimator:
     def geometry(self, observation):
         rotation = rotation_WB(observation.body.quaternion_wxyz)
         hub = observation.body.position_W[2] + self.hub_arm_B @ rotation[2]
-        if self.prior == "edge":
-            return self.edge_target(hub)
         points = hub[:, None] + self.offsets_B @ rotation[2]
         wet = np.clip((self.band - points)/(2*self.band), 0., 1.)
         recovery = .01 + .99*np.clip(-points/self.radius,0.,1.)
@@ -121,23 +116,18 @@ class LoadEstimator:
         confidence[valid] = np.clip(1-(bounds[1,valid]-bounds[0,valid]),0,self.confidence_limit)
         return torque, contrast, raw, bounds, confidence, reason
 
-    def update(self, state, now, stamp, observation, switch, period):
+    def update(self, state, now, stamp, observation, period):
         speed = observation.shaft_speed_radps
         prior = self.geometry(observation)
         torque, contrast, raw, bounds, confidence, reason = self.evidence(state,now,stamp,speed)
         if state.stamp is not None and stamp <= state.stamp+1e-12:
             return np.asarray(state.weights), state, (prior,torque,contrast,raw,bounds,confidence,reason)
-        if self.mode == "C0":
-            target = np.repeat(np.asarray(switch,dtype=float)[:,None],2,axis=1)
-        else:
-            target = prior.copy()
-        if self.mode == "C3":
-            q = np.clip(np.nan_to_num(raw),0.,1.)
-            confidence *= (prior[:,1]>0) & (prior[:,1]<1)
-            if self.water_uncertainty_m:
-                confidence *= .5
-            target += confidence[:,None]*(np.stack((q**self.gamma,q),axis=1)-prior)
-        if state.weights and self.tau_s > 0 and self.mode != "C0":
+        q = np.clip(np.nan_to_num(raw), 0., 1.)
+        confidence *= (prior[:, 1] > 0) & (prior[:, 1] < 1)
+        if self.water_uncertainty_m:
+            confidence *= .5
+        target = prior + confidence[:, None] * (np.stack((q**self.gamma, q), axis=1) - prior)
+        if state.weights and self.tau_s > 0:
             old = np.asarray(state.weights)
             target = old + (target-old)*-np.expm1(-period/self.tau_s)
         following = replace(state,stamp=stamp,speed=tuple(map(float,speed)),

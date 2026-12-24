@@ -8,7 +8,6 @@ from amphisim.core.frames import quaternion_from_zyx
 from amphisim.core.types import BodyState
 from amphisim.environment.water_surface import StillWater
 from amphisim.motor import feedforward_duties_on_loaded_bus
-from amphisim.propeller.entry import cavitation_diagnostic, density_target, ventilation_target, wet_fraction
 from amphisim.propeller.static_map import blended_inverse
 from amphisim.propeller.transition import DirectionState
 from amphisim.simulation.initialize import TrimError, TrimReport
@@ -35,19 +34,9 @@ def trim_still(model):
     water = model.wet_step.water
     datum = water.surface.height_m if water is not None and isinstance(water.surface, StillWater) else 0.
     h = points.hub_W[:, 2] - datum
-    fraction = wet_fraction(h, band)
-    if config["crossing"] == "entry":
-        ventilation = model.wet_step.ventilation
-        if ventilation is None:
-            fraction, _ = density_target(h, radius, band, prop.air_density_kg_m3, prop.water_density_kg_m3)
-        else:
-            diagnostic = cavitation_diagnostic(ventilation, h, np.zeros(4), fraction,
-                                               radius_m=radius, gravity_mps2=gravity,
-                                               water_density=prop.water_density_kg_m3)
-            fraction = ventilation_target(ventilation, h, fraction, diagnostic, radius_m=radius,
-                                          air_density=prop.air_density_kg_m3, water_density=prop.water_density_kg_m3)
-        fraction = np.where(h < -max(1.5 * radius, band), 1.0, fraction)
-    weights = np.repeat(fraction[:, None], 2, axis=1)
+    weights = model.wet_step.contact.trim_weights(
+        prop, h, config["crossing"], model.wet_step.ventilation, gravity, model.wet_step.grid)
+    fraction = weights[:, 0]
     maximum = prop.table.thrust_N[0, -1] + fraction * (prop.table.thrust_N[1, -1] - prop.table.thrust_N[0, -1])
     clipped = bool(np.any(target > maximum))
     rpm, torque = blended_inverse(prop.table, np.full(4, target), weights)

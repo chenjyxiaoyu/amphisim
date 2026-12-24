@@ -1,4 +1,4 @@
-"""Hub wetting and entry density targets."""
+"""Shared soft wetting and cavitation diagnostics."""
 
 
 from dataclasses import dataclass
@@ -11,21 +11,6 @@ def wet_fraction(clearance_m: ArrayLike, band_m: float) -> np.ndarray:
     if not np.isfinite(band_m) or band_m <= 0 or not np.isfinite(h).all():
         raise ValueError("invalid hub wetting input")
     return np.clip((band_m - h) / (2 * band_m), 0, 1)
-
-
-def density_target(clearance_m: ArrayLike, radius_m: float, band_m: float,
-                   air_density: float, water_density: float) -> tuple[np.ndarray, np.ndarray]:
-    h = np.asarray(clearance_m, dtype=float)
-    if not np.isfinite([radius_m, air_density, water_density]).all() or radius_m <= 0 or not 0 < air_density < water_density:
-        raise ValueError("invalid entry density or radius")
-    f = wet_fraction(h, band_m)
-    depth = np.maximum(-h / radius_m, 0)
-    beta = np.interp(depth, [0, .2, .8, 1.2, 1.8, 2.4, 3], [.1, .12, .30, .45, .65, .82, .93])
-    beta += np.maximum(depth - 3, 0) * (.93 - .82) / .6
-    wet_density = np.clip(water_density * beta, air_density, water_density)
-    return f * (wet_density - air_density) / (water_density - air_density), depth > 2.981
-
-
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,24 +52,3 @@ def cavitation_diagnostic(params: VentilationParams, clearance_m: ArrayLike, rpm
     ratio = np.clip(sigma / params.sigma_critical, 0.005, 1.0)
     factor = np.where(valid & params.cavitation, ratio**1.5, 1.0)
     return Cavitation(sigma, valid, factor)
-
-
-def ventilation_factor(params: VentilationParams, clearance_m: ArrayLike, radius_m: float):
-    h = np.asarray(clearance_m)
-    depth_over_diameter = np.maximum(-h, 0) / (2 * radius_m)
-    if params.ventilation == "typical":
-        beta = np.interp(depth_over_diameter, [0, .1, .2, .4, .6, .9, 1.2, 1.5, 2, 3],
-                         [.1, .12, .18, .30, .45, .65, .82, .93, .99, 1])
-    else:
-        beta = .12 if params.ventilation == "full" else 1.0
-    return np.broadcast_to(np.asarray(beta), h.shape)
-
-
-def ventilation_target(params: VentilationParams, clearance_m: ArrayLike, wet: ArrayLike,
-                       diagnostic: Cavitation, *, radius_m: float,
-                       air_density: float, water_density: float, factor=None) -> np.ndarray:
-    if not np.isfinite([air_density, water_density, radius_m]).all() or not 0 < air_density < water_density or radius_m <= 0:
-        raise ValueError("invalid ventilation density or radius")
-    beta = ventilation_factor(params, clearance_m, radius_m) if factor is None else factor
-    return np.clip(np.asarray(wet) * (water_density * beta * diagnostic.factor - air_density)
-                   / (water_density - air_density), 0, 1)

@@ -10,7 +10,6 @@ from pathlib import Path
 import numpy as np
 
 from amphisim.propeller import PropellerMap, PropellerParams
-from amphisim.propeller.exit import ExitCurve, FR_STRATEGY_RANGE
 from amphisim.propeller.near_water import NearWaterTable
 from amphisim.propeller.static_map import StaticTable
 
@@ -76,13 +75,14 @@ def load_reference_calibration(project_root: Path, propeller: dict, environment:
     return model, source
 
 
-def load_exit_curve(project_root: Path) -> ExitCurve:
+def load_exit_curve(project_root: Path):
     return load_exit_calibration(project_root)[0]
 
 
-def load_exit_calibration(project_root: Path) -> tuple[ExitCurve, dict]:
+def load_exit_calibration(project_root: Path):
     """Read the fixed unloading calibration and describe its external curve."""
     root = project_root.resolve()
+    from amphisim.propeller.exit import ExitCurve, FR_STRATEGY_RANGE
     name = "configs/calibrations/exit_reference_v1.json"
     path = (root / name).resolve()
     if not path.is_relative_to(root / "configs"):

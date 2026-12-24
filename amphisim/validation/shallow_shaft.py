@@ -15,13 +15,13 @@ from amphisim.validation.contact_baseline import sha256
 from amphisim.validation.contact_boundary import load, protocol
 from amphisim.validation.contact_closed import WAVE, make_model
 from amphisim.validation.contact_control import read_json
-from amphisim.validation.contact_permissions import models
+from amphisim.validation.contact_inputs import nominal_plant
 from amphisim.validation.drive_energy import audit_energy
 from amphisim.validation.paired_trials import write
 from amphisim.validation.shallow_contact import history_weights
 
 
-def simulate_shafts(model, h, weights, *, near, film, zero_thickness=False):
+def simulate_shafts(model, h, weights, *, near, film, zero_thickness=False, initial_state=None):
     water = model.wet_step.water
     radius = model.propeller_map.params.D / 2
     band = model.propeller_map.params.band_m
@@ -31,12 +31,16 @@ def simulate_shafts(model, h, weights, *, near, film, zero_thickness=False):
                      thickness_m=0. if zero_thickness else water.blade.thickness_m)
     initial = h["rpm"][0] * np.pi / 30
     speed, voltage, wetness = initial, None, None
+    if initial_state is not None:
+        speed = np.asarray(initial_state["shaft_speed_radps"])
+        voltage = initial_state["previous_bus_V"]
+        wetness = initial_state["medium"]["film_wetness"]
     rows = []
     up = np.asarray([max(0., rotation_WB(q)[2,2]) for q in h["quaternion_wxyz"]])
     prop = model.propeller_map
     density = model.wet_step.hull.water_density_kg_m3
     for i, (t, duty, w) in enumerate(zip(h["t"], h["duty"], weights, strict=True)):
-        rpm = speed * 30 / np.pi
+        rpm = speed * (30 / np.pi)
         air, wet = prop.lookup(rpm, "air"), prop.lookup(rpm, "water")
         fraction = h["disk_wet_fraction"][i]
         local = h["height_local_m"][i]
@@ -139,7 +143,7 @@ def run(source, replay, bounds, output):
             or candidate["matrix_sha256"] != sha256(bounds.with_name("target-matrix.csv"))):
         raise ValueError("S05 evidence is missing or incompatible")
     h, trial = load(source, replay, "H15")
-    model, _ = models(Path.cwd())
+    model = nominal_plant(Path.cwd())
     protocol(h, trial, model)
     output.mkdir(parents=True)
     reference = simulate_shafts(model, h, h["weight_used"], near=True, film=True)

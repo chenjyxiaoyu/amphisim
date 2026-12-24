@@ -106,7 +106,8 @@ def assess_domains(history, resolved):
     control = history.get("control_updated")
     control_mode = resolved.get("active_capabilities", {}).get("control_mode", scenario.get("control_mode"))
     wet_model = scenario["crossing"] != "hover" or scenario.get("near_water_model", "off") != "off"
-    legacy_transition = resolved.get("disk_loads", {}).get("weighting", "legacy") == "legacy"
+    curve_active = (scenario.get("contact_model", "hub_curve") == "hub_curve"
+                    and resolved.get("disk_loads", {}).get("weighting", "model") in ("model", "legacy"))
     entering = None if regime is None else regime == REGIME_CODE["entering"]
     exiting = None if regime is None else regime == REGIME_CODE["exiting"]
     current_limit = resolved.get("drive_source", {}).get("object_current_limit_A")
@@ -127,10 +128,10 @@ def assess_domains(history, resolved):
                                      active=None if control is None else control[:, None],
                                      enabled=control_mode != "fixed_duty"),
         "entry_depth": summarize("entry_depth_outside_history" if entering is not None else None, active=entering,
-                                 enabled=wet_model and legacy_transition and
+                                 enabled=wet_model and curve_active and
                                  scenario["transition"]["entry_model"] == "density_curve"),
         "exit_fr": summarize("exit_fr_outside" if exiting is not None else None, active=exiting,
-                             known=fr_computable, enabled=wet_model and legacy_transition,
+                             known=fr_computable, enabled=wet_model and curve_active,
                              reason="deep_water_reference_unavailable"),
         "near_water": summarize("near_outside" if "near_water_applicable" in history else None,
                                 active=history.get("near_water_applicable"),

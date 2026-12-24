@@ -163,8 +163,6 @@ def step(
     if model.pid is None and model.priority is None:
         command = bindings.command(state.duty)
     elif on_tick:
-        in_water = np.zeros(4, dtype=bool) if detection is None else np.asarray(detection) > .5
-        weights = np.repeat(in_water[:, None], 2, axis=1).astype(float)
         buoyancy_N = added_mass = 0.
         if wet:
             if model.priority is not None or model.sensor is not None:
@@ -174,27 +172,23 @@ def step(
                 buoyancy_N, added_mass = float(buoyancy.force_W[:, 2].sum()), extra_mass
         period = model.clock.control_period_s
         if model.priority is not None:
-            if model.uses_exit_weights:
-                exiting = np.array([item.regime == "exiting" for item in wet_loads.directions])
-                weights[exiting] = propeller.used[exiting]
             if model.load_estimator is not None:
-                if model.sensor is None or model.uses_exit_weights:
-                    raise ValueError("load estimator requires isolated observations")
                 weights, estimate_state, evidence = model.load_estimator.update(
-                    estimate_state, time_s, observed_time, observation, in_water, period)
+                    estimate_state, time_s, observed_time, observation, period)
+            else:
+                # Dry hover has no water contact or transition estimator.
+                weights = np.zeros((4, 2))
             demand = model.priority(observation, reference, priority_state, period,
                                              buoyancy_N=buoyancy_N, added_mass_kg=added_mass)
             control_command = model.priority_command.compute(demand, observation.shaft_speed_radps, weights)
             next_priority = demand.feedback(float(control_command.thrust_N.sum()))
-            if (model.freeze_positive_integral and evidence is not None and np.any(evidence[-2] > 0)
-                    and control_command.allocation_stage > 0
-                    and next_priority.height_integral > priority_state.height_integral):
-                next_priority = replace(next_priority, height_integral=priority_state.height_integral)
             priority_state = next_priority
             desired_axis = demand.desired_axis_W
             horizontal_force = demand.horizontal_force_W
             recovery_active = priority_state.recovering
         else:
+            in_water = np.zeros(4, dtype=bool) if detection is None else np.asarray(detection) > .5
+            weights = np.repeat(in_water[:, None], 2, axis=1).astype(float)
             options = {}
             if wet:
                 table = model.controller_map.table

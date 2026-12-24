@@ -7,7 +7,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from amphisim.control.attitude_priority import PriorityState
-from amphisim.control.load_estimate import EstimateState
+from amphisim.control.load_aware import EstimateState
 from amphisim.control.observations import SensorState
 from amphisim.core.types import BodyState, constant_array
 from amphisim.propeller.transition import DirectionState
