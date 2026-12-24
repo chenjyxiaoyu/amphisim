@@ -227,6 +227,7 @@ def simulate(
     recorder_factory: Callable[[int], Recorder] = Recorder,
     resume: Checkpoint | None = None,
     on_checkpoint: Callable[[Checkpoint], None] | None = None,
+    on_sample: Callable[[StepView], None] | None = None,
 ) -> RunResult:
     """Run from trim through the final sample, publishing each candidate after its write."""
     if model.air_step is None:
@@ -296,6 +297,10 @@ def simulate(
                         for batch in view.loads.terms
                         for name, component, version in zip(batch.ids, batch.components, batch.versions, strict=True)
                     ]
+
+            if on_sample is not None:
+                phase = "record"
+                timed(phase, on_sample, view)
 
             commit_started = perf_counter_ns()
             state = candidate

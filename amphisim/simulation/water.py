@@ -85,6 +85,7 @@ class WaterStep:
     gravity: float
     density: float
     blade_film_enabled: bool
+    disk_point_clearance_m: np.ndarray
 
 
 def sample(model, state, points, rpm, time_s, advance):
@@ -207,4 +208,4 @@ def sample(model, state, points, rpm, time_s, advance):
                      h0, detect[:4], h, clearance_rate[:4], head, film, pickup, correction, near,
                      center_flow, layers.local.eta_m[end_disk], background.slope[:4], background.at(section),
                      wet, section_clearance, width, .5 * radius if vortex is not None else 0., target, d_ref,
-                     air.T_N, air.Q_Nm, carried, gravity, density, water.blade.thickness_m != 0)
+                     air.T_N, air.Q_Nm, carried, gravity, density, water.blade.thickness_m != 0, disk_h)
