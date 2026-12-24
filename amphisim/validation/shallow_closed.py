@@ -65,13 +65,36 @@ def prepared(case):
     elif case.drive=="joint":
         arm="joint"
     root=Path.cwd()
-    common=make_model(root,case.scene,"W",.001,1,case.seed,coupled=case.coupled)
-    model=make_model(root,case.scene,arm,.001,1,case.seed,coupled=case.coupled,
+    common=make_model(root,case.scene,"W",case.us/1e6,case.scale,case.seed,coupled=case.coupled)
+    model=make_model(root,case.scene,arm,case.us/1e6,case.scale,case.seed,coupled=case.coupled,
                      contact_model=case.policy,recovery=case.recovery,plant=plant)
     for key in ("controller","observations","controller_id","background_wave","control_clock"):
         if model.manifest().get(key)!=common.manifest().get(key):
             raise ValueError(f"closed-loop pairing changed {key}")
     return model,initialize(common)[0]
+
+
+def crossing_fields(acceptance, scene):
+    """Keep missing checks distinct from failed checks and independent event evidence."""
+    values = {}
+    flags = []
+    direction = "entry" if scene == "still_entry" else "exit"
+    for surface in ("background", "local"):
+        key = surface + "_crossing"
+        raw = acceptance.get("checks", {}).get(key)
+        events = acceptance.get("crossings", {}).get(surface, {})
+        rebuilt = None
+        ids = ["M1", "M2", "M3", "M4"]
+        if scene != "hover" and all(isinstance(events.get(m), list) for m in ids):
+            rebuilt = all(any(e["direction"] == direction and e["rotor_id"] == m
+                              for e in events[m]) for m in ids)
+        values[key] = raw
+        values[key + "_events"] = rebuilt
+        values[key + "_conflict"] = None if None in (raw, rebuilt) else raw != rebuilt
+        flags.append(raw)
+    values["crossing"] = ("not_applicable" if scene == "hover" else
+                          None if None in flags else all(flags))
+    return values
 
 
 def summarize(case,folder,record):
@@ -111,7 +134,7 @@ def summarize(case,folder,record):
     estimate=0. if ref_difference is None or not updates.any() else float(
         np.max(abs(ref_difference[updates]-h["weight_used"][updates])))
     return dict(row,numerical_healthy=bool(healthy),passed=bool(healthy and a["passed"] and all(checks.values())),
-        crossing=a.get("crossings",{}).get("all_rotors_crossed_in_required_direction"),
+        **crossing_fields(a,case.scene),
         last_height_error_m=float(error[-1]),peak_tilt_deg=float(tilt.max()),
         max_estimate_error=estimate,max_moment_Nm=float(np.max(np.linalg.norm(h["torque_body_Nm"],axis=1))),
         reentries=reentries,**load_metrics,
