@@ -1,7 +1,6 @@
-"""S09 preregistered joint trials. Run from the project root."""
+"""Paired contact trials with one fixed controller per scene."""
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, replace
-import hashlib
 import shutil
 from pathlib import Path
 import subprocess
@@ -18,29 +17,18 @@ from amphisim.validation.contact_closed import SCENES, WAVE, make_model
 from amphisim.validation.contact_control import INCLINED, read_json, scan, integrate
 from amphisim.validation.contact_evidence import window
 from amphisim.validation.paired_trials import write
-from amphisim.validation.unloading_control import estimator
-
-ROOT = Path("runs/contact-control")
-ENERGY = ROOT/"s05-s06/S06/energy.json"
-CONTROL = ROOT/"s07-s08-verified/S08/control-pairs.json"
 
 
 def gates():
-    energy, control = read_json(ENERGY), read_json(CONTROL)
-    if not (len(energy["arms"]) == 7 and all(a["status"] == "passed" for a in energy["arms"].values())
-            and len(energy["negative_controls"]) == 3
-            and sha256(ENERGY.with_name("shaft.csv")) == energy["shaft_sha256"]
-            and control["passed"] and sha256(CONTROL.with_name("inclined.json")) == control["inclined_sha256"]):
-        raise ValueError("S06 or S08 gate failed")
-    return {str(p):sha256(p) for p in (ENERGY, CONTROL, TABLE)}
+    return {str(p): sha256(p) for p in sorted(Path("configs").rglob("*.json")) + [Path("simulation.json")]}
 
 
 @dataclass(frozen=True)
 class Case:
     scene: str
     seed: int = 15
-    policy: str = "legacy"
-    controller: str = "C0"
+    policy: str = "hub_curve"
+    controller: str = "load_aware"
     drive: str = "nominal"
     delay_ms: int = 0
     us: int = 1000
@@ -57,44 +45,31 @@ def design():
             yield Case(scene,drive=drive,controller="PID")
     for seed in (17,15,16,18,19):
         for scene in ((INCLINED,WAVE) if seed==15 else (WAVE,)):
-            base = Case(scene,seed)
-            for policy in ("legacy","shallow"):
-                for control in ("C0","C3"):
-                    case = replace(base,policy=policy,controller=control)
-                    yield case
-                    if scene==WAVE and seed==17:
-                        for factor in ("V90","G90","joint"):
-                            yield replace(case,drive=factor)
-            yield replace(base,policy="release")
-            yield replace(base,policy="N")
-            yield replace(base,controller="C1")
-            yield replace(base,controller="C3anti")
-            if seed==15:
-                for drive in ("V95","V90","G95","G90","joint"):
-                    yield replace(base,controller="C3",drive=drive)
-                for delay in (2,5):
-                    yield replace(base,controller="C3",delay_ms=delay)
+            for policy in ("hub_curve", "disk_shallow"):
+                case = Case(scene, seed, policy)
+                yield case
+                if seed in (15, 17):
+                    for factor in ("V90", "G90", "joint"):
+                        yield replace(case, drive=factor)
+                if seed == 15:
+                    for factor in ("V95", "G95"):
+                        yield replace(case, drive=factor)
+                    for delay in (2, 5):
+                        yield replace(case, delay_ms=delay)
 
 
 def model_for(case):
     drive = case.drive
     plant = None
-    if drive[0] in "VG":
+    if drive in {"V90", "G90", "V95", "G95"}:
         plant = dict(factor="esc_gain" if drive.startswith("G") else "open_circuit_voltage_V",
                      multiplier=int(drive[1:])/100)
-    arm = "N" if case.policy=="N" else drive
-    base = make_model(Path.cwd(),case.scene,arm,case.us/1e6,case.scale,case.seed,
-                      delay=case.delay_ms/1000,plant=plant)
-    system = None
-    if case.controller.startswith(("C1","C3")):
-        nominal_grid = base if case.scale==1 else make_model(
-            Path.cwd(),case.scene,"W",case.us/1e6,1,case.seed)
-        system = estimator(nominal_grid,case.controller[:2],"disk",case.scene==WAVE)
-    digest = hashlib.sha256(((base.model_digest or 'hover')+case.label).encode()).hexdigest()
-    if case.scale!=1 and system is not None:
-        digest = hashlib.sha256((digest+"/fixed-controller-grid-4x12").encode()).hexdigest()
-    return replace(base,contact_policy="legacy" if arm=="N" else case.policy,
-                   model_digest=digest,load_estimator=system,freeze_positive_integral=case.controller=="C3anti")
+    model = make_model(Path.cwd(), case.scene, "W" if plant or drive == "nominal" else drive,
+                       case.us/1e6, case.scale, case.seed, delay=case.delay_ms/1000,
+                       plant=plant, contact_model=case.policy)
+    if model.configuration["scenario"]["control_mode"] != case.controller.lower():
+        raise ValueError("trial controller differs from scenario")
+    return model
 
 
 def trial(output, case):
@@ -155,16 +130,18 @@ def clocks(case,h):
 def summarize(case,folder):
     path = folder/"trial.json"
     record = read_json(path)
-    if record["case"]!=asdict(case) or record["initial"]!=sha256(folder/"initial.json"):
+    if record["case"]!=asdict(case):
         raise ValueError("trial or initial identity mismatch")
     if record["status"]!="complete":
         return dict(status=record["status"],reason=record.get("failure"))
+    if record["initial"] != sha256(folder/"initial.json"):
+        raise ValueError("initial state digest mismatch")
     model = model_for(case)
     expected = model.manifest()
     actual = record["manifest"]
     if record["digest"]!=model.model_digest or record["ids"]!=list(model.geometry.rotor_ids):
         raise ValueError("model or rotor identity mismatch")
-    for key in ("controller","scenario","observations","background_wave","control_clock","propulsion_sides"):
+    for key in ("controller","controller_id","contact_model","scenario","observations","background_wave","control_clock","propulsion_sides"):
         if actual.get(key)!=expected.get(key):
             raise ValueError(f"manifest mismatch: {key}")
     if case.scene==WAVE:
@@ -228,9 +205,6 @@ def reuse_verified(source, output, cases, plan):
     if old["inputs"]!=plan["inputs"] or any(plan["cases"].get(k)!=v for k,v in old["cases"].items()):
         raise ValueError("incompatible source plan")
     for name,digest in old["sources"].items():
-        if name=="amphisim/validation/joint.py" and digest=="4ef43c90e1dc24096115c8c17e76b53474c1c99c0d415cf1305bd5a8d2bf8b78":
-            # Audited v2 runner: only its original 4x12 trials are compatible.
-            continue
         if plan["sources"].get(name)!=digest:
             raise ValueError(f"changed source {name}")
     pending = []

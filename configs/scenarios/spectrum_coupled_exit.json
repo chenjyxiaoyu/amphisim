@@ -38,7 +38,7 @@
   "hull_hydro_model": "sectional",
   "added_mass_scale": 1.0,
   "hydro_drag_scale": 1.0,
-  "control_mode": "attitude_priority",
+  "control_mode": "load_aware",
   "blade_film_inertia": true,
   "blade_film_torque": true,
   "rotor_transition_model": "coupled",
@@ -69,7 +69,7 @@
   "initial_yaw_deg": 0.0,
   "yaw_reference_deg": 0.0,
   "model_profile": "standard",
-  "observation_mode": "ideal",
+  "observation_mode": "limited",
   "recording": {
     "level": "full",
     "plots": true

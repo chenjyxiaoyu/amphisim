@@ -9,11 +9,12 @@ import numpy as np
 
 from amphisim.motor import advance
 from amphisim.propeller.disk import DiskGrid, load_targets, sampled_wetting
-from amphisim.propeller.entry import VentilationParams, cavitation_diagnostic, ventilation_target, wet_fraction
+from amphisim.propeller.entry import VentilationParams, cavitation_diagnostic, wet_fraction
+from amphisim.propeller.hub_curve import ventilation_target
 from amphisim.propeller.load_memory import MemoryState, sample
 from amphisim.results.reader import read_history
 from amphisim.validation.contact_baseline import sha256, verify_identity
-from amphisim.validation.contact_permissions import models
+from amphisim.validation.contact_inputs import nominal_plant, verify_plant
 from amphisim.validation.drive_energy import audit_energy
 from amphisim.validation.drive_response import response
 from amphisim.validation.film_study import run as film_study
@@ -104,7 +105,7 @@ def memory_study(output, h, contrast, base, radius, gravity):
                         equivalent_weight=l[1], equivalent_weight_valid=contrast>0)
     write(output/"memory.json", dict(windows=records, fixtures=fixtures, split_resume_sample=cut,
           scope="prescribed only; L changes pure-water acceleration response, retain as diagnostic",
-          terminal_sample_committed=False, legacy_used_and_next_match=True))
+          terminal_sample_committed=False, hub_curve_used_and_next_match=True))
 
 
 def contact_study(output, root, model, h, radius, gravity):
@@ -146,8 +147,8 @@ def contact_study(output, root, model, h, radius, gravity):
                                                      gravity_mps2=gravity,water_density=prop.water_density_kg_m3)
                         entry = ventilation_target(params,heights,wet,risk,radius_m=radius,
                                     air_density=prop.air_density_kg_m3,water_density=prop.water_density_kg_m3)
-                        legacy = np.where(exiting[:,None],exit_weight,entry[:,None])
-                        targets["legacy"] = np.broadcast_to(legacy[:,None,:],(*shape,2))
+                        hub_curve = np.where(exiting[:,None],exit_weight,entry[:,None])
+                        targets["hub_curve"] = np.broadcast_to(hub_curve[:,None,:],(*shape,2))
                         for policy,target in targets.items():
                             target=np.asarray(target)
                             d=np.broadcast_to(contrasts[label],target.shape)
@@ -196,7 +197,7 @@ def contact_study(output, root, model, h, radius, gravity):
           archived_exit_fr_outside_abs_increment_impulse=(magnitude*exit_outside[...,None]).sum(axis=0)*DT,
           area_and_radial_entry_correction="not applicable", equal_area_ring_fixture=True,
           speed_scope="prescribed shaft speed represents load demand",
-          legacy_scope="fixed reference and direction, no dynamic wake on the plane"))
+          hub_curve_scope="fixed reference and direction, no dynamic wake on the plane"))
 
 def drive_study(output, model, h, radius, gravity):
     prop = model.propeller_map
@@ -288,8 +289,8 @@ def main():
     config=json.loads((archive/"config.json").read_text())
     verify_identity(config)
     h=read_history(archive/"history.npz",config)
-    model,_=models(root)
-    assert model.model_digest==frozen["resolved_config"]["model_digest"]
+    model = nominal_plant(root)
+    verify_plant(model, frozen["resolved_config"])
     radius=model.propeller_map.params.D/2
     gravity=model.dry_body.gravity_mps2
     args.output.mkdir(parents=True)

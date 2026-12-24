@@ -1,6 +1,6 @@
 import unittest
 
-from amphisim.validation.joint_analysis import align, direction, interaction
+from amphisim.validation.joint_analysis import align, direction
 
 
 class JointEvidence(unittest.TestCase):
@@ -19,14 +19,13 @@ class JointEvidence(unittest.TestCase):
         self.assertIsNone(direction(0., 1., 1., 2., True))
         self.assertIsNone(direction(0., 1., .1, 1.1, False))
 
-    def test_interaction_requires_every_cell(self):
-        self.assertIsNone(interaction([3., 2., None, 1.]))
-        self.assertEqual(interaction([3., 2., 4., 7.]), 4.)
-
-    def test_missing_factorial_cells_withdraw_selection(self):
+    def test_missing_model_or_pair_withdraws_selection(self):
         from amphisim.validation.joint import Case
-        from amphisim.validation.joint_analysis import CELLS
         from amphisim.validation.joint_selection import verify_design
-        cases = [Case("spectrum_coupled_exit", policy=p, controller=c) for p,c in CELLS]
-        with self.assertRaisesRegex(ValueError, "factorial"):
-            verify_design(cases, [], [])
+        hub = Case("spectrum_coupled_exit")
+        disk = Case(hub.scene, policy="disk_shallow")
+        with self.assertRaisesRegex(ValueError, "missing contact model"):
+            verify_design([hub], [])
+        with self.assertRaisesRegex(ValueError, "missing or duplicate pair"):
+            verify_design([hub, disk], [])
+        verify_design([hub, disk], [dict(a=hub.label, b=disk.label, factor="contact_model")])

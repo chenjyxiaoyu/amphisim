@@ -33,7 +33,7 @@
     "depth_law": "edge",
     "critical_cavitation": 1.0
   },
-  "control_mode": "attitude_priority",
+  "control_mode": "load_aware",
   "initial_roll_deg": 180.0,
   "initial_position_xy_m": [
     0.0,
@@ -69,7 +69,7 @@
   "initial_yaw_deg": 0.0,
   "yaw_reference_deg": 0.0,
   "model_profile": "standard",
-  "observation_mode": "ideal",
+  "observation_mode": "limited",
   "recording": {
     "level": "full",
     "plots": true

@@ -10,10 +10,10 @@ import numpy as np
 from amphisim.core.frames import rotation_WB
 from amphisim.propeller.contact_release import release_limit
 from amphisim.propeller.disk import DiskGrid
-from amphisim.propeller.shallow_disk import advance_weights, targets
+from amphisim.propeller.disk_shallow import advance_weights, targets
 from amphisim.validation.contact_baseline import sha256
 from amphisim.validation.contact_boundary import confirm, load, protocol, trajectory
-from amphisim.validation.contact_permissions import models
+from amphisim.validation.contact_inputs import nominal_plant
 from amphisim.validation.paired_trials import write
 
 
@@ -62,7 +62,7 @@ def run(source, replay, release, fr, output):
     for path in (release, fr):
         if read_digest(path, source) is False:
             raise ValueError(f"predecessor evidence differs: {path}")
-    model, _ = models(Path.cwd())
+    model = nominal_plant(Path.cwd())
     t, hub, r, g, band, dt, scale, _, contrast = protocol(h, trial, model)
     grid = model.wet_step.grid
     points = h["disk_point_clearance_m"]
@@ -100,7 +100,7 @@ def run(source, replay, release, fr, output):
                 used = history_weights(points, grid, band, r, g, dt,
                                        distribution=distribution, scale=memory, **settings)
                 assert not used[points.min(axis=-1) >= band].any()
-                result = record("shallow", t, used, contrast, repr((distribution, settings, memory)))
+                result = record("disk_shallow", t, used, contrast, repr((distribution, settings, memory)))
                 scans.append(result["peak"])
                 if distribution == "radial" and not settings and memory == 1.:
                     nominal = used

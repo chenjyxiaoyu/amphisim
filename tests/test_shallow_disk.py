@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 
 from amphisim.propeller.disk import DiskGrid
-from amphisim.propeller.shallow_disk import advance_weights, targets
+from amphisim.propeller.disk_shallow import advance_weights, targets
 
 
 class ShallowDiskTests(unittest.TestCase):

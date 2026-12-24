@@ -25,6 +25,7 @@
         "spectrum_coupled_exit": "综合耦合出水，包含动态尾流、分布式波浪载荷、分段水动力、机体残留水、桨叶水膜和姿态优先控制"
       }
     },
+    "contact_model": "桨心曲线 hub_curve 或桨盘浅浸 disk_shallow。姿态优先场景对两者统一使用 load_aware，独立 PID 场景保留原控制。",
     "environment": {
       "still_water": "静水，默认模式 still。悬停场景仅支持静水模式。",
       "traveling_wave": "规则行波，默认模式 travel。振幅 0.035 米，周期 1.4 秒，方向 90 度。",
@@ -48,6 +49,7 @@
   },
 
   "scenario": "spectrum_coupled_exit",
+  "contact_model": "hub_curve",
   "environment": "finite_depth_spectrum",
   "water_surface": {
     "mode": "spectrum",

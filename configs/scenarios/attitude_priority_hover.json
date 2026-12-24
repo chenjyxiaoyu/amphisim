@@ -34,7 +34,7 @@
     "wet_detection_tau_s": 0.05
   },
   "crossing": "hover",
-  "control_mode": "attitude_priority",
+  "control_mode": "load_aware",
   "motion_mode": "free",
   "pulse_start_s": 0.0,
   "pulse_duration_s": 1.0,
@@ -69,7 +69,7 @@
     "critical_cavitation": 1.0
   },
   "model_profile": "standard",
-  "observation_mode": "ideal",
+  "observation_mode": "limited",
   "recording": {
     "level": "full",
     "plots": true

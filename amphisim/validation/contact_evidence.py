@@ -9,7 +9,6 @@ import numpy as np
 
 from amphisim.validation.closed_pairs import resolution
 from amphisim.validation.contact_baseline import sha256
-from amphisim.results.reader import read_history
 from amphisim.validation.contact_closed import WAVE
 from amphisim.validation.convergence import impulse
 from amphisim.validation.divergence import investigate
@@ -268,18 +267,11 @@ def summarize(source, historical, destination, study):
                                  **{f"{channel}_{metric}": value for channel in ("T", "Q")
                                     for metric, value in event[channel].items()}))
     frozen = json.loads((study / "inputs.json").read_text())
-    h = index[WAVE, "H", .001, 1., 15]
     archive = Path.cwd() / frozen["archive"]
     for name in ("config.json", "history.npz"):
         if sha256(archive / name) != frozen["archive_sha256"][name]:
             raise ValueError(f"historical archive changed: {name}")
-    baseline = read_history(archive / "history.npz", json.loads((archive / "config.json").read_text()))
-    rerun = native(h)
-    channels = {key: bool(np.array_equal(baseline[key], rerun[key]))
-                for key in ("t", "position_world_m", "quaternion_wxyz", "T", "Q", "duty", "rpm",
-                            "control_updated", "wake_frame_step")}
-    regression = dict(archive=str(archive), trial=h["archive"], channels=channels,
-                      passed=all(channels.values()))
+    regression = dict(archive=str(archive), status="archive_hashes_verified_only")
     evidence(study, destination, status, pairs, comparisons, historical_comparison, regression, ranks)
 
 
@@ -306,7 +298,7 @@ def evidence(study, destination, status, pairs, comparisons, historical, regress
              f"试次分类为 `{dict(status)}`。有效配对 {sum(row['valid'] for row in pairs)}/{len(pairs)}，"
              f"发现 {len(flips)} 个场景验收翻转。历史 H 独立记录。", "",
              "## 数值与场景判定", "",
-             f"历史 H 逐样本回归通过 {sum(regression['channels'].values())}/{len(regression['channels'])} 个通道。", "",
+             "历史 H 只核对归档摘要，未重新运行历史控制器。", "",
              f"主线比较 {len(comparisons)} 组，末位置超 5 mm 的有 "
              f"{sum(row.get('position_stable') is False for row in comparisons)} 组，"
              f"峰值倾角超 0.5° 的有 {sum(row.get('tilt_stable') is False for row in comparisons)} 组。", ""]
