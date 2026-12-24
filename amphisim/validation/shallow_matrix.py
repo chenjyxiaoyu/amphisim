@@ -2,7 +2,7 @@
 import argparse
 import ast
 import csv
-from itertools import product
+from itertools import combinations, product
 from pathlib import Path
 
 import numpy as np
@@ -322,24 +322,42 @@ def s05_checks(rows):
 def factor_effects(rows):
     from collections import defaultdict
     groups=defaultdict(dict)
+    group_fields=("history","rotor","channel","window")
+    names=("law","depth","shallow","memory")
+    levels=(("power-1","power-2","smoothstep"),(.5,1.,1.5),(0.,.01,.1),(0.,1.))
     for row in rows:
-        if row["kind"]=="direct" and row["law"]!="hub_curve" and row["shallow"]!=1.:
-            key=tuple(row[k] for k in ("history","memory","rotor","channel","window"))
-            if row["peak"] is not None:
-                groups[key][(row["law"],row["depth"],row["shallow"])]=np.array([row["peak"],row["impulse"]])
+        if row["kind"]=="direct" and row["law"]!="hub_curve" and row["shallow"]!=1. and row["peak"] is not None:
+            key=tuple(row[k] for k in group_fields)
+            groups[key][tuple(row[k] for k in names)]=np.array([row["peak"],row["impulse"]])
     for key,values in groups.items():
-        if len(values)!=27:
+        if len(values)!=54:
             continue
-        for law in ("power-1","power-2","smoothstep"):
-            a=values[law,1.5,.1]-values[law,.5,.1]-values[law,1.5,0.]+values[law,.5,0.]
-            yield dict(zip(("history","memory","rotor","channel","window"),key,strict=True),
-                       effect="depth_by_shallow",law=law,peak_delta=a[0],impulse_delta=a[1])
-        for law,depth,shallow in grid():
-            if law!="power-1":
-                a=values[law,depth,shallow]-values["power-1",depth,shallow]
-                yield dict(zip(("history","memory","rotor","channel","window"),key,strict=True),
-                           effect="relative_to_linear",law=law,depth=depth,shallow=shallow,
-                           peak_delta=a[0],impulse_delta=a[1])
+        identity=dict(zip(group_fields,key,strict=True))
+        for index,options in enumerate(levels):
+            rest=tuple(i for i in range(len(names)) if i!=index)
+            for settings in product(*(levels[i] for i in rest)):
+                params=dict(zip(rest,settings,strict=True))
+                base=tuple(params.get(i,options[0]) for i in range(len(names)))
+                for variant in options[1:]:
+                    changed=tuple(params.get(i,variant) for i in range(len(names)))
+                    delta=values[changed]-values[base]
+                    yield dict(identity,effect=names[index],base=str(base),variant=str(changed),
+                               peak_delta=delta[0],impulse_delta=delta[1])
+        for first,second in combinations(range(len(names)),2):
+            rest=tuple(i for i in range(len(names)) if i not in (first,second))
+            for settings in product(*(levels[i] for i in rest)):
+                params=dict(zip(rest,settings,strict=True))
+                lows=dict(params)|{first:levels[first][0],second:levels[second][0]}
+                def load(parameters):
+                    return values[tuple(parameters[i] for i in range(len(names)))]
+                for x,y in product(levels[first][1:],levels[second][1:]):
+                    a=load(lows|{first:x})-load(lows)
+                    b=load(lows|{first:x,second:y})-load(lows|{second:y})
+                    delta=b-a
+                    yield dict(identity,effect=f"{names[first]}_by_{names[second]}",
+                               base=str(tuple(lows[i] for i in range(len(names)))), variant=str((x,y)),
+                               peak_delta=delta[0],impulse_delta=delta[1],
+                               peak_reversal=bool(a[0]*b[0]<0),impulse_reversal=bool(a[1]*b[1]<0))
 
 
 if __name__=="__main__":
