@@ -73,6 +73,29 @@ class ShallowRecoveryTest(unittest.TestCase):
         self.assertEqual(view.propeller.used.shape,(4,2))
         self.assertEqual(cross.manifest()["shallow_recovery"]["channels"][1]["law"],"smoothstep")
 
+    def test_pressure_reference_is_excluded_from_selection(self):
+        from amphisim.validation.shallow_feedback import select
+
+        key=dict(history="inclined",kind="direct",memory=1,rotor="M1",channel="T",window="common",
+                 law="power-1",depth=1.,peak=10.,impulse=5.)
+        fixed=[dict(key,shallow=.01),dict(key,shallow=1.,peak=200.)]
+        chosen=select(fixed,[dict(key,shallow=.01)])
+        self.assertEqual({tuple(arm["parameters"]) for arm in chosen},
+                         {("power-1",1.,.01),("power-2",1.,.01),("smoothstep",1.,.01)})
+
+    def test_equal_task_outcomes_can_still_trigger_a_ranking_refinement(self):
+        from amphisim.validation.shallow_closed import ranking_reversed
+        from amphisim.validation.joint import INCLINED
+
+        closed=[dict(law="power-1",depth=1.,shallow=.01,M1_T_peak=3.,passed=True),
+                dict(law="power-2",depth=1.,shallow=.01,M1_T_peak=2.,passed=True)]
+        base=dict(history=f"{INCLINED}-15-disk_shallow-load_aware-nominal-0-1000-1",
+                  window="common",rotor="M1",channel="T",depth=1.,shallow=.01,impulse="")
+        shaft=[dict(base,law="power-1",peak=1.),dict(base,law="power-2",peak=2.)]
+        self.assertTrue(ranking_reversed(closed,[0,1],INCLINED,15,"nominal",shaft))
+        closed[0]["M1_T_peak"]=1.
+        self.assertFalse(ranking_reversed(closed,[0,1],INCLINED,15,"nominal",shaft))
+
 
 if __name__=="__main__":
     unittest.main()
