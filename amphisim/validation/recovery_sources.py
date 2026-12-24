@@ -6,7 +6,7 @@ import numpy as np
 from amphisim.propeller.transition import evaluate as transition
 from amphisim.validation.contact_inputs import nominal_plant
 from amphisim.validation.contact_baseline import sha256
-from amphisim.validation.shallow_matrix import histories, evaluate, NOMINAL, write_csv
+from amphisim.validation.shallow_matrix import histories, evaluate, NOMINAL, write_csv, endpoints, fixed_corrections
 
 
 def sources(table):
@@ -57,6 +57,7 @@ def boundary():
 
 def freeze(root,out):
     rows = []
+    switches = []
     for name,model,h,record in histories(root/"R01"):
         manifest = record["manifest"]
         digest = record.get("native",record.get("native_sha256"))
@@ -65,6 +66,24 @@ def freeze(root,out):
                          available=sorted(h),missing="additional loads" if name=="H15" else "hardware"))
         if name=="H15":
             continue
+        air,delta = endpoints(h)
+        direct = delta*h["weight_used"]
+        near,film = fixed_corrections(model,h,h["weight_used"],air)
+        for enable_near,enable_film in product((False,True),repeat=2):
+            total = air+direct+(enable_near*near+enable_film*film)
+            for i,c in enumerate("TQ"):
+                expected = h[c]-(not enable_near)*h[("near_thrust_N","near_torque_Nm")[i]]
+                if i and not enable_film:
+                    expected = expected-h["blade_film_torque_Nm"]
+                np.testing.assert_allclose(total[...,i],expected,atol=1e-12,rtol=1e-12)
+                for j in range(4):
+                    switches.append(dict(history=name,channel=c,rotor=f"M{j+1}",
+                        near=enable_near,film=enable_film,mode="fixed-state component isolation",
+                        air_peak=abs(air[:,j,i]).max(),direct_peak=abs(direct[:,j,i]).max(),
+                        near_peak=enable_near*abs(near[:,j,i]).max(),
+                        film_peak=enable_film*abs(film[:,j,i]).max(),
+                        total_peak=abs(total[:,j,i]).max(),
+                        max_error=abs(total[:,j,i]-expected[:,j]).max()))
         rows.extend(dict(history=name,**r) for r in sources(manifest["static_table"]))
         for key in ("controller","environment","vehicle","propulsion_sides","observations",
                     "drive_source","exit_curve_source","near_water_source","control_clock",
@@ -73,5 +92,5 @@ def freeze(root,out):
                 unit="SI unless specified in field",source="model configuration",
                 digest=sha256(root/"R01"/name/"trial.json"),condition="frozen case"))
     write_csv(out/"R01/input-sources.csv",rows)
+    write_csv(out/"R02/corrections.csv",switches)
     write_csv(out/"R02/boundary-checks.csv",boundary())
-

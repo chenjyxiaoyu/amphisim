@@ -6,6 +6,10 @@ class RecoveryTests(unittest.TestCase):
     def test_missing(self):
         self.assertIsNone(crossing_fields({"checks":{"local_crossing":True}}, "still_exit")["crossing"])
 
+    def test_empty_is_unknown(self):
+        a = {"checks":{"background_crossing":"","local_crossing":True}}
+        self.assertIsNone(crossing_fields(a,"still_exit")["crossing"])
+
     def test_fine_model(self):
         model,_ = prepared(Pair(WAVE,us=500,scale=2))
         self.assertEqual(model.clock.dt_s,.0005)

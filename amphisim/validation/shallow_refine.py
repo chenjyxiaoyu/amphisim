@@ -42,6 +42,10 @@ def checked(args):
 def refine(root,out,workers,pilot):
     base = list(cases(root))
     main = [c for c in base if c.controller != "PID"]
+    frozen = read_json(out.parent/"R05/refinement-plan.json")
+    if frozen["main"] != [c.label for c in main] or frozen["pid"] != [
+            c.label for c in base if c.controller=="PID"]:
+        raise ValueError("R05 selection mismatch")
     design = [v for c in main for v in levels(c)]
     identity = source_identity()
     plan = dict(base=[c.label for c in main],pid=[c.label for c in base if c.controller=="PID"],

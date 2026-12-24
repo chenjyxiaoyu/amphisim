@@ -5,7 +5,7 @@ import numpy as np
 
 from amphisim.validation.contact_control import read_json
 from amphisim.validation.shallow_matrix import (evaluate, histories, endpoints, grid, event_windows,
-                                                hub_weights, metrics, total_fixed, write_csv)
+                                                hub_weights, metrics, fixed_corrections, write_csv)
 
 
 def contact_windows(h,j,b,r):
@@ -64,7 +64,8 @@ def scan(frozen,out):
                 direct = contrast*used
                 parts = dict(direct=direct,residual=direct*dry[...,None])
                 if name!="H15":
-                    parts.update(air=air,total=total_fixed(model,h,used,air,direct))
+                    near,film = fixed_corrections(model,h,used,air)
+                    parts.update(air=air,near=near,film=film,total=air+direct+(near+film))
                 for j in range(4):
                     for label,(start,stop) in windows[j].items():
                         for kind,values in parts.items():
@@ -86,4 +87,3 @@ def scan(frozen,out):
                                     if not best or abs(row[metric])==abs(best[0][metric]):
                                         best.append(dict(row,metric=metric))
     write_csv(out/"extrema.csv",[row for rows in maxima.values() for row in rows])
-

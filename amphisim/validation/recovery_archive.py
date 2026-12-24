@@ -63,6 +63,13 @@ def inspect(folder):
                         "held" if stable["target_side"] else "lost")
         row["height_only"] = (not a["checks"]["final_height"] and all(stable.values())
                               and a["checks"].get("final_horizontal_error",True) and row["group"]=="held")
+    row.update(requested_end_N=h["requested_wrench"][end,0].mean(),
+               allocated_end_N=h["allocated_wrench"][end,0].mean(),
+               actual_end_N=h["T"][end].sum(axis=1).mean(),
+               tracking_rms_rpm=np.sqrt(np.mean((h["command_rpm"]-h["rpm"])**2,axis=0)).tolist(),
+               allocation_rms_N=np.sqrt(np.mean((h["requested_wrench"][:,0]-h["allocated_wrench"][:,0])**2)),
+               integral_at_upper_end_s=np.diff(t)@(((h["priority_integrals_m_s"][:-1,2]>=1.-1e-12)&end[:-1])),
+               anti_windup="not independently recorded")
     parts = []
     for channel,direct,near,film in components(h):
         for j in range(4):
@@ -95,4 +102,8 @@ def rebuild(root,out):
     write(out/"counts.json",dict(counts))
     if counts!=Counter(passed=198,held=124,lost=8,incomplete=9,height_only=40,PID=6):
         raise ValueError(counts)
-
+    write(out/"refinement-plan.json",dict(
+        main=[r["key"] for r in rows if r["controller"]=="load_aware"],
+        pid=[r["key"] for r in rows if r["controller"]=="PID"],
+        reason="all main keys including failures, extrema, seed 15 tail and seed 17 return",
+        selection_sha256=sha256(root.parent/"R04-replay/selection-qualified.json")))

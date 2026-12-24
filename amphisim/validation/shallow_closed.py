@@ -91,7 +91,7 @@ def crossing_fields(acceptance, scene):
         values[key] = raw
         values[key + "_events"] = rebuilt
         values[key + "_conflict"] = None if None in (raw, rebuilt) else raw != rebuilt
-        flags.append(raw)
+        flags.append(raw if isinstance(raw, bool) else None)
     values["crossing"] = ("not_applicable" if scene == "hover" else
                           None if None in flags else all(flags))
     return values

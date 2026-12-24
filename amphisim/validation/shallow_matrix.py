@@ -80,7 +80,7 @@ def endpoints(h):
     return air,water-air
 
 
-def total_fixed(model,h,w,air,direct):
+def fixed_corrections(model,h,w,air):
     if "blade_film_wetness" not in h:
         return None
     water = model.wet_step.water
@@ -92,7 +92,16 @@ def total_fixed(model,h,w,air,direct):
     film = blade_film.evaluate(water.blade,h["blade_film_wetness"],h["disk_wet_fraction"],h["rpm"]*np.pi/30,
         h["height_local_m"],w[...,1],air[...,1],near.torque_increment_Nm,radius=radius,band=band,
         density=model.wet_step.hull.water_density_kg_m3,dt_s=model.clock.dt_s)
-    return air+direct+np.stack((near.thrust_increment_N,near.torque_increment_Nm+film.torque_Nm),axis=-1)
+    return (np.stack((near.thrust_increment_N,near.torque_increment_Nm),axis=-1),
+            np.stack((np.zeros_like(film.torque_Nm),film.torque_Nm),axis=-1))
+
+
+def total_fixed(model,h,w,air,direct):
+    terms = fixed_corrections(model,h,w,air)
+    if terms is None:
+        return None
+    near,film = terms
+    return air+direct+(near+film)
 
 
 def metrics(t,y,start,stop):

@@ -41,6 +41,10 @@ def replay(root,out):
     trials = read_json(root/"R04-replay/energy.json")["trials"]
     primary = [r for r in trials if r["torque"] is None and r["memory"]==1 and r["near"]
                and r["film"] and not r["zero_thickness"]]
+    fields = ("history","parameters","memory","torque","near","film","zero_thickness")
+    identities = {tuple(str(row[field]) for field in fields) for row in trials}
+    if len(identities)!=len(trials):
+        raise ValueError("duplicate archived shaft trial")
     if len(primary)!=81 or len(trials)!=699 or any(
             r["film_transport"]!="unidentified" or r["momentum_residual_max"]>1e-10
             or r["bus_residual_max"]>=1e-8 for r in trials):
@@ -49,4 +53,3 @@ def replay(root,out):
     with ProcessPoolExecutor(8) as pool:
         rows = pool.map(feedback_trial,product([root],BASELINES,grid()))
         write_csv(out/"shaft-audit.csv",[row for group in rows for row in group])
-

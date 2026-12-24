@@ -101,4 +101,3 @@ def resolution(root,out):
     write(out/"refinement.json",dict(planned=len(coverage),verified=len(states),
         unresolved=sum(not r["stable"] for r in rows),critical=sum(not e["resolved"] for e in events),
         mission_flips=sum(s["coarse_mission"]!=s["fine_mission"] for s in states)))
-
