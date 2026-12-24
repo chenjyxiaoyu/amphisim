@@ -298,8 +298,14 @@ def scan(name, h, ids, expected_time, table):
         lower, upper = ANCHORS[name]
         mask = (t >= lower) & (t < upper)
         j = {"H15": 0, "CW15": 1, "joint17": 2}[name]
-        stamps = np.flatnonzero(mask)
-        index = stamps[np.argmax((mixed_t if name == "CW15" else h["T"])[mask, j])]
+        selector = mask.copy()
+        if name == "CW15":
+            selector &= h["disk_point_clearance_m"][:, j].min(axis=1) >= .005
+        if not selector.any():
+            raise ValueError(f"{name}: historical anchor has no eligible samples")
+        channel = h["T"] if name == "joint17" else mixed_t
+        stamps = np.flatnonzero(selector)
+        index = stamps[np.argmax(channel[selector, j])]
         stats["anchor"] = dict(time_s=t[index], thrust_N=h["T"][index, j], mixed_N=mixed_t[index, j],
             min_clearance_m=h["disk_min_clearance_m"][index, j],
             partial_samples=int(np.count_nonzero((h["disk_wet_fraction"][mask, j] > 0)
