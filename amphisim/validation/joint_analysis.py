@@ -7,15 +7,14 @@ import sys
 
 import numpy as np
 
-from amphisim.validation.contact_baseline import TABLE, sha256
+from amphisim.validation.contact_baseline import sha256
 from amphisim.validation.contact_closed import WAVE
-from amphisim.validation.contact_control import integrate, read_json, scan
-from amphisim.validation.contact_evidence import historical_refinement, window
+from amphisim.validation.contact_control import read_json
+from amphisim.validation.contact_evidence import historical_refinement
 from amphisim.validation.divergence import investigate
-from amphisim.validation.joint import Case, gates, model_for
+from amphisim.validation.joint import Case, gates, summarize
 from amphisim.validation.paired_trials import write
 
-WINDOWS = {"common":(3.7,5.), "tail":(3.820,3.934), "challenge":(5.265,5.465)}
 CELLS = (("legacy","C0"), ("shallow","C0"), ("legacy","C3"), ("shallow","C3"))
 
 
@@ -40,86 +39,6 @@ def interaction(values):
         return None
     a,b,c,d = values
     return (d-c)-(b-a)
-
-
-def clocks(case,h):
-    stride = 1000//case.us
-    i = np.arange(len(h["t"]))
-    sample = i//stride-case.delay_ms
-    np.testing.assert_array_equal(h["control_updated"],(i%stride==0)&(sample>=0))
-    np.testing.assert_allclose(h["observation_time_s"],np.where(sample<0,-1.,sample*.001),rtol=0,atol=1e-12)
-    if case.scene==WAVE:
-        np.testing.assert_array_equal(h["wake_frame_step"],i//stride*stride)
-
-
-def summarize(case,folder):
-    path = folder/"trial.json"
-    record = read_json(path)
-    if record["case"]!=asdict(case) or record["initial"]!=sha256(folder/"initial.json"):
-        raise ValueError("trial or initial identity mismatch")
-    if record["status"]!="complete":
-        return dict(status=record["status"],reason=record.get("failure"))
-    model = model_for(case)
-    expected = model.manifest()
-    actual = record["manifest"]
-    if record["digest"]!=model.model_digest or record["ids"]!=list(model.geometry.rotor_ids):
-        raise ValueError("model or rotor identity mismatch")
-    for key in ("controller","scenario","observations","background_wave","control_clock","propulsion_sides"):
-        if actual.get(key)!=expected.get(key):
-            raise ValueError(f"manifest mismatch: {key}")
-    if case.scene==WAVE:
-        wave = actual["background_wave"]
-        baseline = model_for(Case(WAVE)).manifest()["background_wave"]
-        if len(wave["phase_rad"])!=48 or any(wave[k]!=baseline[k] for k in
-                  ("omega_radps","amplitude_m","wavevector_radpm")):
-            raise ValueError("spectrum differs beyond phase")
-    raw = folder/"native.npz"
-    if sha256(raw)!=record["native"]:
-        raise ValueError("native digest mismatch")
-    with np.load(raw) as data:
-        h = dict(data)
-    clocks(case,h)
-    clock = model.clock
-    t = h["t"]
-    if model.wet_step:
-        tau = actual["scenario"]["control"]["wet_detection_tau_s"]
-        np.testing.assert_allclose(model.wet_detection_alpha,-np.expm1(-clock.dt_s/tau))
-    if record["last"]!=clock.intervals or len(t)!=clock.intervals+1:
-        raise ValueError("incomplete recording")
-    acceptance = record["acceptance"]
-    if not acceptance.get("solver_healthy",True) or np.max(abs(h["bus_residual_V"]))>=1e-8 or np.max(abs(h["solve_residual"]))>1e-10:
-        raise ValueError("numerical health")
-    state = read_json(folder/"initial.json")["state"]
-    initial = {key:state[key] for key in ("body","shaft_speed_radps","duty","previous_bus_V")}
-    tilt = np.degrees(np.arccos(np.clip(1-2*np.sum(h["quaternion_wxyz"][:,1:3]**2,axis=1),-1,1)))
-    values = dict(height=h["position_world_m"][-1,2],tilt=tilt.max())
-    result = dict(status="healthy",passed=acceptance["passed"],checks=acceptance["checks"],
-                  initial=initial,position=h["position_world_m"][-1],values=values,events={},
-                  seconds=record["seconds"],native=record["native"],trial=sha256(path))
-    if case.scene=="hover":
-        return result
-    stats,windows,_ = scan(case.label,h,record["ids"],np.arange(clock.intervals+1)*clock.dt_s,read_json(TABLE))
-    result.update(scan=stats,windows=windows)
-    for j,rotor in enumerate(record["ids"]):
-        for surface,events in stats["events"].items():
-            series = [e.copy() for e in events if e["rotor_id"]==rotor]
-            result["events"][rotor+"/"+surface] = series
-            for e in series:
-                stamp = e["time_s"]
-                e.update(overlap=sum(abs(x["time_s"]-stamp)<.2 for x in series)>1,
-                         truncated=stamp<.1 or stamp>t[-1]-.1,
-                         loads=window(h,j,(stamp-.1,stamp+.1)))
-        for field in ("T","Q"):
-            series = h[field][:,j]
-            for name,bounds in dict(WINDOWS,full=(0.,t[-1]+clock.dt_s)).items():
-                key = f"{rotor}/{name}/{field}"
-                begin,end = np.searchsorted(t,bounds)
-                index = begin+np.argmax(abs(series[begin:end]))
-                values[key+"/peak"] = abs(series[index])
-                values[key+"/time"] = t[index]
-                for method,value in integrate(t,series,[bounds]).items():
-                    values[key+"/"+method] = value
-    return result
 
 
 def compare_metric(key,a,b):

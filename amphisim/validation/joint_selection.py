@@ -122,12 +122,23 @@ def verify_joint(folder,files,stages):
     if plan["cases"]!={c.label:asdict(c) for c in cases}:
         raise ValueError("incomplete preregistration")
     verify_design(cases,pairs["pairs"],pairs["groups"])
-    runner = "a95ccb9"
+    runner = plan["revision"]
+    # The original batch started immediately before its runner was committed.
+    if sha256(source/"plan.json")=="adbbd98d33b2d12b4412bcdd0136582524215fae7191939a48c8007b1c2e1bca":
+        runner = "a95ccb9"
+    runner = subprocess.check_output(["git","rev-parse","--verify",runner+"^{commit}"],text=True).strip()
+    tracked = set(subprocess.check_output(
+        ["git","ls-tree","-r","--name-only",runner,"amphisim"],text=True).splitlines())
+    local = set(map(str,Path("amphisim").rglob("*.py")))
+    if set(plan["sources"])!=local or not {p for p in tracked if p.endswith(".py")}<=local:
+        raise ValueError("incomplete source inventory")
     for name,digest in plan["sources"].items():
-        if sha256(Path(name))!=digest:
+        actual = sha256(Path(name))
+        if name in tracked:
             content = subprocess.check_output(["git","show",runner+":"+name])
-            if hashlib.sha256(content).hexdigest()!=digest:
-                raise ValueError(f"source mismatch {name}")
+            actual = hashlib.sha256(content).hexdigest()
+        if actual!=digest:
+            raise ValueError(f"source mismatch {name}")
     if plan["reused"]:
         previous = Path(plan["command"][-1])/"plan.json"
         if sha256(previous)!=plan["previous_plan"]:
@@ -140,7 +151,7 @@ def verify_joint(folder,files,stages):
                 source/"plan.json":pairs["plan"]}
     files[str(path)] = sha256(path)
     stages["S09"] = dict(folder=str(folder),command=command(plan["command"]),
-                         analysis=command(pairs["command"]),revision=plan["revision"],runner=runner)
+                         analysis=command(pairs["command"]),revision=plan["revision"],runner=runner,local_only=sorted(local-tracked))
     for filename,digest in plan["inputs"].items():
         expected[Path(filename)] = digest
     if set(plan["cases"])!=set(pairs["rows"]):
@@ -226,6 +237,21 @@ def conclusions(data,pairs,refinement):
         lines.append(f"| {key.split('-')[2]}/{key.split('-')[3]} | {key.split('-')[-2]} | {key[-1]} | "
             f"{v['M3/full/T/peak']:.4f} | {v['M3/full/T/time']:.5f} | {v['M3/challenge/T/left']:.6f} | "
             f"{counts[0]}/{counts[1]} | {v['height']:.5f} | {failures or '通过'} |")
+    lines.extend(["","### 原 W+C0 的 M3 分项判定","",
+        "固定窗为 [5.265,5.465) s。事件按局部面全序列匹配。峰时列出细档减粗档，单位为 ms。",
+        "", "| 细化 | 全程推力峰值 | 峰时差 | 固定窗推力冲量 | 穿越 | 再浸次数 | 末位置 | 任务 |",
+        "|---|---|---:|---|---|---|---|---|"])
+    for us,axis in ((1000,"time"),(500,"time"),(1000,"disk")):
+        key = Case(WAVE,17,drive="joint",us=us).label
+        comp = refs[key+"/"+axis]
+        event = comp["events"]["M3/local"]
+        peak = "通过" if comp["stable"]["M3/full/T/peak"] else "未分辨"
+        impulse_status = "通过" if comp["stable"]["M3/challenge/T/left"] else "未分辨"
+        timing = "通过" if event["resolved"] else "临界"
+        task = "/".join("通过" if ok else "失败" for ok in comp["task"])
+        lines.append(f"| {us} µs {axis} | {peak} | {1000*comp['delta']['M3/full/T/time']:+.3f} | "
+                     f"{impulse_status} | {timing} | {event['reentries']} | "
+                     f"{'通过' if comp['position_ok'] else '未分辨'} | {task} |")
     lines.extend(["","### 原 W 配 C3 的受限观测范围","",
         "各格依次给出 1、0.5、0.25 ms 和 1 ms 加密盘点下的任务结果。括号内为末高度绝对误差 mm。"
         "仅在列出的参数点判定，单因素最小降额为 5%。","",
@@ -238,7 +264,12 @@ def conclusions(data,pairs,refinement):
         record = [rows[label+suffix] for suffix in ("1000-1","500-1","250-1","1000-2")]
         result = "，".join(("通过" if r["passed"] else "失败")+f" ({abs(r['values']['height']-.4)*1000:.3f})" for r in record)
         lines.append(f"| {scene} {seed} | {drive} | {delay} | {result} |")
+    shallow = [r for k,r in rows.items() if "-shallow-" in k]
+    residual = sum(any(x["tail_duration_s"]>0 for x in r["scan"]["rotors"].values()) for r in shallow)
     lines.extend(["","## 适用边界与追溯","",
+        f"浅浸试次中 {residual}/{len(shallow)} 个检出干侧直接载荷残留。"
+        "这里的干侧指所有采样点净空至少 5 mm。"
+        "原生记录保留离散时刻，无法证明真实叶片的接触结束时刻。","",
         "控制器限用带时标机体、轴速、湿干开关、已发指令与名义模型。C3 增加轴系估计与名义母线求解。"
         f"含并行竞争及归档的各试次墙钟合计 {sum(r['seconds'] for r in rows.values()):.1f} s，逐项见 pairs.json 的 seconds。",
         "峰值与冲量的方向只采纳 pairs.json 内 time/disk.direction 有符号的项目。空值表示证据不足。"
