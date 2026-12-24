@@ -62,7 +62,8 @@ def design():
                     case = replace(base,policy=policy,controller=control)
                     yield case
                     if scene==WAVE and seed==17:
-                        yield replace(case,drive="joint")
+                        for factor in ("V90","G90","joint"):
+                            yield replace(case,drive=factor)
             yield replace(base,policy="release")
             yield replace(base,policy="N")
             yield replace(base,controller="C1")
@@ -141,15 +142,18 @@ def reuse_verified(source, output, cases, plan):
     from amphisim.validation.joint_analysis import summarize
 
     old = read_json(source/"plan.json")
-    if old["inputs"]!=plan["inputs"] or old["cases"]!=plan["cases"]:
+    if old["inputs"]!=plan["inputs"] or any(plan["cases"].get(k)!=v for k,v in old["cases"].items()):
         raise ValueError("incompatible source plan")
     for name,digest in old["sources"].items():
-        if name!="amphisim/validation/joint.py" and plan["sources"].get(name)!=digest:
+        if name=="amphisim/validation/joint.py" and digest=="4ef43c90e1dc24096115c8c17e76b53474c1c99c0d415cf1305bd5a8d2bf8b78":
+            # Audited v2 runner: only its original 4x12 trials are compatible.
+            continue
+        if plan["sources"].get(name)!=digest:
             raise ValueError(f"changed source {name}")
     pending = []
     for case in cases:
         path = source/case.label
-        if case.scale!=1 or not (path/"trial.json").is_file():
+        if case.label not in old["cases"] or case.scale!=1 or not (path/"trial.json").is_file():
             pending.append(case)
             continue
         row = summarize(case,path)
@@ -174,6 +178,7 @@ def run(output, workers=12, reuse=None):
         plan["previous_plan"] = sha256(reuse/"plan.json")
         cases = reuse_verified(reuse,output,cases,plan)
     write(output/"plan.json",plan)
+    cases.sort(key=lambda c:c.us)
     with ProcessPoolExecutor(workers) as pool:
         list(pool.map(trial,[output]*len(cases),cases))
 
