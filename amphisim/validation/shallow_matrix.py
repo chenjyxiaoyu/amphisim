@@ -143,6 +143,8 @@ def fixed(frozen,out):
         band,radius=model.propeller_map.params.band_m,model.wet_step.grid.radius_m
         air,contrast=endpoints(h)
         actual_windows=[event_windows(h,r,band) for r in range(4)]
+        events=[{name:bounds for name,bounds in item.items() if name.startswith("height_")}
+                for item in actual_windows]
         indices=np.digitize(-h["disk_point_clearance_m"]/radius,[0,.05,.1,.25,.5,1.,1.5])
         initial=None if name=="H15" else read_json(frozen/name/"initial.json")["state"]["medium"]["weights"]
         initial=None if initial is None else np.asarray(initial)
@@ -184,7 +186,10 @@ def fixed(frozen,out):
                         if data is None:
                             continue
                         for window,(start,stop) in actual_windows[r].items():
+                            overlap=window in events[r] and any(
+                                name!=window and lo<stop and start<hi for name,(lo,hi) in events[r].items())
                             row=dict(key,kind=kind,window=window,start=start,stop=stop,
+                                     event_overlap=overlap,event_count=len(events[r]),
                                      truncated=start<t[0] or stop>np.nextafter(t[-1],np.inf),
                                      **metrics(t,data[:,r,c],start,stop))
                             if window in ("full",*WINDOWS):
