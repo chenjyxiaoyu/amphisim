@@ -46,5 +46,25 @@ def progress():
           levels=sum(r["levels"] for r in rows),physical_validation="unknown",selection="unchanged"))
 
 
+def watch():
+    import time
+    while True:
+        progress()
+        status = read_json(OUT/"progress.json")
+        completed = status["completed"]
+        text = f"""# 补验进度
+
+已汇总 {completed} / {status['planned']} 个闭环工况，已读取 {status['levels']} 份细化记录，包含复用试跑。
+范围仅针对实跑子集。任务成功不作为物理筛选条件。
+统计按各通道和窗口独立计算。原始 1 ms 基准位于 R05，追加档位保留统计与对齐状态。
+全部工况完成后仍需复核排序反转、补跑条件和未分辨量。保留默认模型。
+"""
+        (OUT/"report.md").write_text(text)
+        if completed==status["planned"]:
+            return
+        time.sleep(180)
+
+
 if __name__=="__main__":
-    progress()
+    import sys
+    watch() if "--watch" in sys.argv else progress()
