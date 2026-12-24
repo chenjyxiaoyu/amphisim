@@ -26,7 +26,7 @@ REQUESTS = dict(DRIVE, joint={"components": list(DRIVE.values())},
                 water=dict(factor="thrust_water_N", multiplier=1.2))
 
 
-def make_model(root, scene, arm, dt, scale, seed):
+def make_model(root, scene, arm, dt, scale, seed, *, delay=None, plant=None):
     patch = {"recording": {"level": "full", "plots": False}}
     surface = None
     if scene == WAVE:
@@ -45,7 +45,7 @@ def make_model(root, scene, arm, dt, scale, seed):
     if arm != "H":
         patch.setdefault("timing", {}).update(dt_s=dt, control_period_s=.001)
         patch.update(observation_mode="limited", limited_sensor=dict(
-            period_s=.001, delay_s=.005 if arm == "delay" else 0.,
+            period_s=.001, delay_s=delay if delay is not None else (.005 if arm == "delay" else 0.),
             max_age_s=.008, noise_std=0., bias=0., seed=0))
         if scene != "hover":
             patch.update(rotor_transition_model="coupled", rotor_memory_scale=0. if arm == "N" else 1.)
@@ -53,7 +53,7 @@ def make_model(root, scene, arm, dt, scale, seed):
             patch["model_versions"] = {"wake_period_s": .001}
     config = ScenarioResolver(root).resolve(scene, overrides=patch, water_surface=surface)
     disk = tuple(round(count * scale) for count in DEFAULT_DISK_RESOLUTION)
-    return prepare(config, root, disk_resolution=disk, plant_trial=REQUESTS.get(arm))
+    return prepare(config, root, disk_resolution=disk, plant_trial=plant or REQUESTS.get(arm))
 
 
 def run_arm(root, output, scene, arm, dt=.001, scale=1., seed=15):

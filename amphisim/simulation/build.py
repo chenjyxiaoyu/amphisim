@@ -245,6 +245,7 @@ class PreparedModel:
     uses_exit_weights: bool = False
     source_snapshot_json: str = "{}"
     controller_map: PropellerMap | None = None
+    contact_policy: str = "legacy"
     load_estimator: object | None = None
     freeze_positive_integral: bool = False
     controller_powertrain: SharedBus | None = None
