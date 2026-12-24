@@ -286,6 +286,14 @@ class PreparedModel:
         }
         if self.sensor is not None:
             result["observations"]["sensor_timing"] = self.sensor.settings(self.clock.dt_s)
+        if self.load_estimator is not None:
+            result["observations"]["command_weights"] = {
+                "policy": self.load_estimator.mode,
+                "nominal_prior": self.load_estimator.prior,
+                "weight_filter_s": self.load_estimator.tau_s,
+                "inputs": "observed_pose_and_shaft_speed_past_duty",
+                "freeze_positive_integral": self.freeze_positive_integral,
+            }
         return result
 
 

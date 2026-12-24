@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 import hashlib
+from functools import lru_cache
 from pathlib import Path
 import sys
 
@@ -27,14 +28,17 @@ STEERING = {"voltage_and_gain_factors": (.9, 1., 1.1), "inertia_fraction": (.0, 
 DIAGNOSTICS = ("prior","Q_interval_Nm","contrast_Nm","q_raw","q_bounds","confidence","reason")
 
 
-def estimator(model, mode, prior, wave=False):
+def estimator(model, mode, prior, wave=False, *, cache=False):
     nominal = model.controller_powertrain
 
     def bind(bus):
         def drive(duty, speed):
             solved = solve_shared_bus(duty,speed,bus)
             return solved.drive_Nm, solved.current_limited
-        return drive
+        if not cache:
+            return drive
+        cached = lru_cache(maxsize=20000)(drive)
+        return lambda duty,speed: cached(tuple(duty),tuple(speed))
 
     alternatives = [nominal]
     for scale in (.9,1.1):
@@ -111,8 +115,10 @@ def subset(h, synthesize_switch=False):
     return {**{k:h[k] for k in keys},"switch":switch}
 
 
-def historical_wave(root, seed, arm, output):
+def historical_wave(root, seed, arm, output, existing=None):
     directory = root/"runs/contact-study"/f"{WAVE}-{arm}-0.001-1-{seed}"
+    if existing is not None and not (directory/"native.npz").is_file():
+        directory = existing / directory.name
     if not (directory/"native.npz").is_file():
         trial = run_arm(root,output,WAVE,arm,.001,1.,seed)
         if trial["status"] != "complete":
@@ -125,7 +131,59 @@ def historical_wave(root, seed, arm, output):
         return dict(h), sha256(path)
 
 
-def observer(source, replay, energy, output):
+def observe_case(root,name,raw,digest,synth):
+    stored, report = {}, {}
+    wave = name != "inclined-W-C0"
+    model = make_model(root,WAVE,"W",.001,1.,15) if wave else inclined_model(root,"coupled")
+    h = subset(raw,synth)
+    report[name] = {"archive_sha256":digest,"switch_source":"reconstructed from detection clearance"
+                    if synth else "archived sensor switch","arms":{}}
+    cached_system = estimator(model,"C2","edge",wave,cache=True)
+    for mode,prior,delay in (("C0","edge",0.),("C1","edge",0.),("C1","disk",0.),
+                             ("C2","edge",0.),("C2","edge",.002),("C2","edge",.005)):
+        setting = mode+"-"+prior+f"-{delay:g}"
+        system = replace(cached_system,mode=mode,prior=prior)
+        snapshots = {249:None} if name=="inclined-W-C0" and mode=="C2" and delay==.005 else None
+        trace = offline(h,system,delay,snapshots=snapshots)
+        valid = trace["measurement_s"]>=0
+        assert np.all(trace["arrival_s"][valid]<=trace["t"][valid]+1e-12)
+        if snapshots:
+            again=offline(h,system,delay,checkpoint=snapshots[249],begin=250,end=280)
+            for key in again:
+                np.testing.assert_array_equal(again[key],trace[key][250:280],err_msg=key)
+        for key,array in trace.items():
+            stored[f"{name}/{setting}/{key}"]=array
+        reasons,counts=np.unique(trace["reason"],return_counts=True)
+        report[name]["arms"][setting]=dict(zip(reasons,counts,strict=True))
+        anchor={"inclined-W-C0":(5.001,0),"joint15":(9.901,0),"CW15":(4.001,2)}.get(name)
+        if anchor and mode=="C2" and delay==0.:
+            stamp,j=anchor
+            i=np.argmin(abs(trace["t"]-stamp))
+            report[name]["anchor"]=dict(interval_end_s=stamp,rotor=model.geometry.rotor_ids[j],
+                rpm_start=raw["rpm"][i-1,j],q_raw=trace["q_raw"][i,j],
+                torque_Nm=trace["Q_interval_Nm"][i,j],bounds=trace["q_bounds"][i,:,j],
+                reason=trace["reason"][i,j],true_Qstep_Nm=raw.get("step_load_torque_Nm",raw["Q"])[i-1,j],
+                observed_wet=bool(h["switch"][i-1,j]))
+    if name=="inclined-W-C0":
+        allowed=offline(h,estimator(model,"C3","edge"),.002,end=280)
+        hidden={**h,"Q":np.full(len(h["t"]),-1.),"weight_used":np.zeros((len(h["t"]),4,2))}
+        repeated=offline(hidden,estimator(model,"C3","edge"),.002,end=280)
+        for key in allowed:
+            np.testing.assert_array_equal(allowed[key],repeated[key])
+        changed={**h,"rpm":h["rpm"].copy()}
+        changed["rpm"][240,0] += 50
+        altered=offline(changed,estimator(model,"C3","edge"),.002,end=280)
+        assert not np.array_equal(allowed["Q_interval_Nm"][242],altered["Q_interval_Nm"][242])
+        try:
+            offline(h,estimator(model,"C3","edge"),.009,end=20)
+        except ObservationTimeout:
+            pass
+        else:
+            raise ValueError("stale observation did not fail")
+    return stored, report[name]
+
+
+def observer(source, replay, energy, output, existing_holdout=None):
     energy_report = read_json(energy)
     if (any(v["status"]!="passed" for v in energy_report["arms"].values())
             or sha256(energy.with_name("shaft.csv")) != energy_report["shaft_sha256"]):
@@ -141,59 +199,18 @@ def observer(source, replay, energy, output):
             cases[name] = (dict(native),sha256(path),False)
     with ProcessPoolExecutor(max_workers=4) as pool:
         waves = [(15,"joint"),(16,"W"),(17,"W"),(18,"W"),(19,"W")]
-        jobs = {f"{arm}{seed}":pool.submit(historical_wave,root,seed,arm,output/"holdout")
+        jobs = {f"{arm}{seed}":pool.submit(historical_wave,root,seed,arm,output/"holdout",existing_holdout)
                 for seed,arm in waves}
         for name,job in jobs.items():
             raw,digest = job.result()
             cases[name]=(raw,digest,True)
     stored, report = {}, {}
-    for name,(raw,digest,synth) in cases.items():
-        wave = name != "inclined-W-C0"
-        model = make_model(root,WAVE,"W",.001,1.,15) if wave else inclined_model(root,"coupled")
-        h = subset(raw,synth)
-        report[name] = {"archive_sha256":digest,"switch_source":"reconstructed from detection clearance"
-                        if synth else "archived sensor switch","arms":{}}
-        for mode,prior,delay in (("C0","edge",0.),("C1","edge",0.),("C1","disk",0.),
-                                 ("C2","edge",0.),("C2","edge",.002),("C2","edge",.005)):
-            setting = mode+"-"+prior+f"-{delay:g}"
-            system = estimator(model,mode,prior,wave)
-            snapshots = {249:None} if name=="inclined-W-C0" and mode=="C2" and delay==.005 else None
-            trace = offline(h,system,delay,snapshots=snapshots)
-            valid = trace["measurement_s"]>=0
-            assert np.all(trace["arrival_s"][valid]<=trace["t"][valid]+1e-12)
-            if snapshots:
-                again=offline(h,system,delay,checkpoint=snapshots[249],begin=250,end=280)
-                for key in again:
-                    np.testing.assert_array_equal(again[key],trace[key][250:280],err_msg=key)
-            for key,array in trace.items():
-                stored[f"{name}/{setting}/{key}"]=array
-            reasons,counts=np.unique(trace["reason"],return_counts=True)
-            report[name]["arms"][setting]=dict(zip(reasons,counts,strict=True))
-            anchor={"inclined-W-C0":(5.001,0),"joint15":(9.901,0),"CW15":(4.001,2)}.get(name)
-            if anchor and mode=="C2" and delay==0.:
-                stamp,j=anchor
-                i=np.argmin(abs(trace["t"]-stamp))
-                report[name]["anchor"]=dict(interval_end_s=stamp,rotor=model.geometry.rotor_ids[j],
-                    rpm_start=raw["rpm"][i-1,j],q_raw=trace["q_raw"][i,j],
-                    torque_Nm=trace["Q_interval_Nm"][i,j],bounds=trace["q_bounds"][i,:,j],
-                    reason=trace["reason"][i,j],true_Qstep_Nm=raw.get("step_load_torque_Nm",raw["Q"])[i-1,j],
-                    observed_wet=bool(h["switch"][i-1,j]))
-        if name=="inclined-W-C0":
-            allowed=offline(h,estimator(model,"C3","edge"),.002,end=280)
-            hidden={**h,"Q":np.full(len(h["t"]),-1.),"weight_used":np.zeros((len(h["t"]),4,2))}
-            repeated=offline(hidden,estimator(model,"C3","edge"),.002,end=280)
-            for key in allowed:
-                np.testing.assert_array_equal(allowed[key],repeated[key])
-            changed={**h,"rpm":h["rpm"].copy()}
-            changed["rpm"][240,0] += 50
-            altered=offline(changed,estimator(model,"C3","edge"),.002,end=280)
-            assert not np.array_equal(allowed["Q_interval_Nm"][242],altered["Q_interval_Nm"][242])
-            try:
-                offline(h,estimator(model,"C3","edge"),.009,end=20)
-            except ObservationTimeout:
-                pass
-            else:
-                raise ValueError("stale observation did not fail")
+    with ProcessPoolExecutor(max_workers=4) as pool:
+        jobs={name:pool.submit(observe_case,root,name,*case) for name,case in cases.items()}
+        for name,job in jobs.items():
+            arrays,report[name]=job.result()
+            stored.update(arrays)
+            print("observer",name,"complete",flush=True)
     np.savez_compressed(output/"observations.npz",**stored)
     write(output/"observer.json",dict(command=sys.argv,settings=STEERING,cases=report,
         gate_passed=True,energy_sha256=sha256(energy),arrays_sha256=sha256(output/"observations.npz"),
@@ -309,5 +326,7 @@ if __name__=="__main__":
         sub=modes.add_parser(name)
         for arg in args:
             sub.add_argument(arg,type=Path)
+        if name=="observe":
+            sub.add_argument("--existing-holdout",type=Path)
     options=vars(parser.parse_args())
     {"observe":observer,"closed":closed}[options.pop("mode")](**options)
