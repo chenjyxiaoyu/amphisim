@@ -34,7 +34,9 @@ class DiskGrid:
 
     @classmethod
     def build(cls, axes_B: ArrayLike, radius_m: float, hub_ratio: float = 0.15,
-              *, rings: int = 4, sectors: int = 12):
+              *, rings: int = 4, sectors: int = 12, phase_cells: float = 0.):
+        if not np.isfinite(phase_cells):
+            raise ValueError("invalid disk quadrature phase")
         axes = np.asarray(axes_B, dtype=float)
         if axes.ndim != 2 or axes.shape[1] != 3 or not np.allclose(
             np.linalg.norm(axes, axis=1), 1, rtol=0, atol=1e-12,
@@ -47,7 +49,7 @@ class DiskGrid:
         e1 /= np.linalg.norm(e1, axis=1)[:, None]
         e2 = np.cross(axes, e1)
         radial = radius_m * np.sqrt(hub_ratio**2 + (1 - hub_ratio**2) * (np.arange(rings) + 0.5) / rings)
-        theta = 2 * np.pi * (np.arange(sectors) + 0.5) / sectors
+        theta = 2 * np.pi * (np.arange(sectors) + 0.5 + phase_cells) / sectors
         offsets = radial[None, :, None, None] * (
             np.cos(theta)[None, None, :, None] * e1[:, None, None, :]
             + np.sin(theta)[None, None, :, None] * e2[:, None, None, :]
