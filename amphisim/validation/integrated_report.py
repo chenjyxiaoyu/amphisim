@@ -3,6 +3,8 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from .integrated_signs import EXTRA
 import numpy as np
+from dataclasses import asdict
+from amphisim.simulation.step import Workspace,step
 
 from .integrated_jobs import (OUT,ROOT,NEW,PAIRS,matching,lock,read,verify,sha256,write,
                               plan,start,external,FACTORS)
@@ -37,6 +39,14 @@ def sources():
             verify(digest,sha256(Path(file)))
     for source in read(DEST.parent/'R18/sources.json')['sources']:
         verify(source['sha256'],sha256(Path('../paper')/source['file']))
+    transfer = OUT.parent/'transfer-v1'
+    drive = OUT.parent/'drive-clocks-v1'
+    verify(read(transfer/'R20/holdout.json')['candidate'],sha256(transfer/'R20/external-curves.json'))
+    verify(500,len(table(DEST.parent/'R18/partitions.csv')))
+    verify(88,len(table(transfer/'R22/near-domain.csv')))
+    verify(40,len(table(drive/'R24/inverse-gap.csv')))
+    verify(30,len(table(drive/'R25/timeouts.csv')))
+    verify(70,len(table(DEST/'first-difference.csv')))
     return {k:dict(category=a,source=b,permitted=c) for k,(a,b,c) in SCOPE.items()}
 
 
@@ -79,42 +89,62 @@ def contrasts(rows):
             yield from four(rows,prefix+a+b,names)
 
 
-def recheck(rows,effects):
+def equivalent_start(arm,suffix):
+    # Deterministic continuation is shared only after both the initial output
+    # and complete committed next state coincide.
+    job = dict(arm=arm,dt=.0005 if suffix=='500' else .001,scale=2 if suffix=='192' else 1)
+    outputs = []
+    for common in (False,True):
+        m,s,_ = start(dict(job,common=common))
+        v,nxt = step(m,s,None,Workspace(),advance=True)
+        outputs.append([m.model_digest,asdict(nxt),v.duty,v.propeller.T_N,v.propeller.Q_Nm,
+                        v.loads.force_W,v.loads.moment_B,v.electrical.bus.pack_A,s.shaft_speed_radps,asdict(s.body)])
+    verify(*outputs)
+    return asdict(s)
+
+
+def corner(arm,suffix):
+    name = arm+suffix
+    if arm in ('','V','G','VG'):
+        name = 'trim-'+arm+'_'+suffix
+        path = DEST/name/'trial.json'
+        item = read(path)['identity']
+    else:
+        path = record(name)
+        item = read(path)
+    if name in EXTRA or name in NEW:
+        acceptance,h = local_native(name)
+    else:
+        acceptance,h = native(name)
+        with np.load(path.with_name('history.npz')) as src:
+            h['Ibat'] = src['Ibat']
+    voltage = start(dict(arm=arm))[0].powertrain.battery.open_circuit_voltage_V
+    value = dict(metrics(h),mission=acceptance['passed'],
+                 source_J=(np.diff(h['t'])*h['Ibat'][:-1]*voltage).sum())
+    return name,item,value
+
+
+def recheck(effects):
     comparisons = []
     for suffix in ('500','192'):
         values,meta = {},{}
         for arm in ['',*FACTORS,*[a+b for a,b in PAIRS],'NS']:
-            name = arm+suffix
-            if arm in ('','V','G','VG'):
-                name = 'trim-'+arm+'_'+suffix
-                item = read(DEST/name/'trial.json')['identity']
-                acceptance,h = native(name)
-                with np.load(DEST/name/'history.npz') as src:
-                    h['Ibat'] = src['Ibat']
-            else:
-                item = read(record(name))
-                if name in EXTRA or name in NEW:
-                    acceptance,h = local_native(name)
-                else:
-                    acceptance,h = native(name)
-                    with np.load(record(name).with_name('history.npz')) as src:
-                        h['Ibat'] = src['Ibat']
-            meta[arm] = name,item
-            voltage = start(dict(arm=arm))[0].powertrain.battery.open_circuit_voltage_V
-            values[name] = dict(metrics(h),mission=acceptance['passed'],
-                                source_J=(np.diff(h['t'])*h['Ibat'][:-1]*voltage).sum())
+            name,item,value = corner(arm,suffix)
+            values[name] = value
+            meta[arm] = name,dict(item,initial=equivalent_start(arm,suffix))
         for a,b in PAIRS+[('N','S')]:
             names,records = zip(*(meta[k] for k in ('',a,b,a+b)))
-            for r in four(values,'trim-'+a+b,names,records):
-                base = next(x for x in effects if (x['group'],x['metric'])==(r['group'],r['metric']))
-                comparisons.append(dict(r,axis=suffix,reversal_changed=base['sign_change']!=r['sign_change'],
-                    interaction_sign_changed=r['interaction']*base['interaction']<0))
+            for prefix in ('common-','trim-'):
+                for r in four(values,prefix+a+b,names,records):
+                    base = next(x for x in effects if (x['group'],x['metric'])==(r['group'],r['metric']))
+                    comparisons.append(dict(r,axis=suffix,reversal_changed=base['sign_change']!=r['sign_change'],
+                        interaction_sign_changed=r['interaction']*base['interaction']<0))
     save(ROOT/'sign-check.csv',comparisons)
+    checks = [compare('trim-'+name[0],name,local_native) for name in EXTRA]
     for idx,label in enumerate(('state','events','loads','windows')):
-        if idx==0:
-            checks = [compare('trim-'+name[0],name,local_native) for name in EXTRA]
         data = [x for group in checks for x in ([group[0]] if idx==0 else group[idx])]
         save(ROOT/('sign-'+label+'.csv'),data)
+    return comparisons
 
 
 def pair_models(rows):
@@ -123,7 +153,7 @@ def pair_models(rows):
     for a,b in pairs+[('seed15','S15'),('trim-','trim-S')]:
         matching(read(record(a)),read(record(b)),True)
         yield dict(a=a,b=b,independent_trim=True,common_external=True,
-                   controller=rows[a]['controller'],active=rows[a]['contact_active'],
+                   controller=rows[a]['controller'],active=rows[a]['contact_seen'],active_b=rows[b]['contact_seen'],
                    **{k:rows[b][k]-rows[a][k] for k in METRICS})
 
 
@@ -142,6 +172,8 @@ def freeze_item(name):
 def reopen(name):
     frozen = read(FROZEN)
     verify(frozen['plan'],sha256(PLAN))
+    for file,digest in frozen['results'].items():
+        verify(digest,sha256(ROOT/file))
     item = frozen['cases'][name]
     verify(item,freeze_item(name))
     verify(item['raw_sha'],sha256(record(name).with_name('history.npz')))
@@ -150,6 +182,8 @@ def reopen(name):
 
 def publish():
     design = read(PLAN)
+    if FROZEN.exists():
+        FROZEN.replace(ROOT/'prior-freeze.bak')
     verify(design['inputs'],lock())
     verify(design['archive'],plan()|{'bias':dict(arm='',bias=.001)})
     verify(design['new'],NEW)
@@ -169,7 +203,7 @@ def publish():
         verify([r['sha'],r['mission']],[rows[r['name']]['sha'],rows[r['name']]['mission']])
     verify(96,len(rows))
     save(ROOT/'physical-ranges.csv',list(rows.values()))
-    failures = {k:dict(mission=r['mission'],first=r['first_s'],record=str(record(k)),sha=r['sha'])
+    failures = {k:dict(mission=r['mission'],first=read(record(k))['acceptance'].get('first_failure'),ledger_first=r['first_s'],record=str(record(k)),sha=r['sha'])
                 for k,r in rows.items() if r['mission']!='passed' or not r['eligible']}
     write(ROOT/'failures.json',failures)
     if not all(r['eligible'] for r in rows.values()):
@@ -177,7 +211,7 @@ def publish():
     save(ROOT/'paired-models.csv',list(pair_models(rows)))
     effects = list(contrasts(rows))
     save(ROOT/'interactions.csv',effects)
-    recheck(rows,effects)
+    signs = recheck(effects)
     levels,events,loads,windows = refine()
     old = read(DEST/'summary.json')
     summary = dict(previous=old,event_unresolved=sum(not x['resolved'] for x in events),
@@ -189,10 +223,14 @@ def publish():
                     reason='failed' if n in failures else 'reference',dry_first=r['first_s'])
              for n,r in rows.items()}
     write(ROOT/'rerun.json',rerun)
+    changed = sorted({x['group']+'/'+x['metric'] for x in signs if x['interaction_sign_changed']})
     text = ['# R26 限域冻结','',
         f"{len(rows)} 条归档记录，任务失败 {len(failures)} 条。失败保留于 failures.json。",
         f"新增 8 对中状态超线 {summary['state_over']}，任务翻转 {len(summary['flips'])}。",
         f"事件未分辨 {summary['event_unresolved']}/128，全程载荷超线 {summary['load_over']}/128，局部超线 {summary['window_over']}/{len(windows)}。",
+        '交互差变号，禁止推断效应方向。涉及 '+', '.join(changed),
+        '四角两档见 sign-check.csv。共同初值组复用前检查首帧物理量和全部下一步状态相等。',
+        '各单因素首差、临界事件及峰值见 sign-state、sign-events、sign-loads、sign-windows 表。域外记录只作压力试验。',
         '逐项见 state、events、loads、windows 表。历史 R19 逐项见 ../../external-resolution-v1/R19/。',
         '未细化的键仅报告原生值。交互差和变号须结合各角分辨率使用，不能作为概率或硬件误差。',
         '离水记忆、近水修正、携水排出功、驱动参数与实际观测时钟仍未标定。限制见冻结表 sources。']

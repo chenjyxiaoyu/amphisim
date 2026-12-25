@@ -79,10 +79,13 @@ def ledger(name):
     healthy = not failures and all(row[k]=='passed' for k in ('energy','numerical','bounds'))
     def outside(key):
         return report['domains'].get(key,{}).get('all_rotors',{}).get('outside_s')
-    return dict(row,fr_outside_s=outside('exit_fr'),near_outside_s=outside('near_water'),
+    peak = np.unravel_index(abs(h['T']).argmax(),h['T'].shape)
+    outside_domain = any(outside(k) for k in ('near_water','exit_fr'))
+    scope = 'isolate' if not healthy else 'domain_stress_only' if outside_domain else 'simulation_only'
+    return dict(row,scope=scope,fr_outside_s=outside('exit_fr'),near_outside_s=outside('near_water'),
                 contact_seen=bool((h['disk_min_clearance_m']<0).any()) if m.wet_step else False,sha=i['sha'],peak_carried_kg=mass,pickup_kg=pickup,inferred_release_kg=drain,
-                observed=m.sensor is not None,eligible=healthy,first_peak_s=h['t'][abs(h['T']).argmax()//4],
-                peak_rotor=m.geometry.rotor_ids[abs(h['T']).argmax()%4],
+                observed=m.sensor is not None,eligible=healthy,first_peak_s=h['t'][peak[0]],
+                peak_rotor=m.geometry.rotor_ids[peak[1]],
                 background=report['checks'].get('background_crossing'),local=report['checks'].get('local_crossing'))
 
 
