@@ -26,7 +26,7 @@ REQUESTS = dict(DRIVE, joint={"components": list(DRIVE.values())},
                 water=dict(factor="thrust_water_N", multiplier=1.2))
 
 
-def make_model(root, scene, arm, dt, scale, seed, *, delay=None, plant=None, contact_model="hub_curve", recovery=None, coupled=True, memory=1.):
+def make_model(root, scene, arm, dt, scale, seed, *, delay=None, plant=None, contact_model="hub_curve", recovery=None, coupled=True, memory=1., overrides=None):
     patch = {"contact_model": contact_model, "recording": {"level": "full", "plots": False}}
     if recovery is not None:
         patch["shallow_recovery"] = recovery
@@ -54,6 +54,7 @@ def make_model(root, scene, arm, dt, scale, seed, *, delay=None, plant=None, con
         patch.update(rotor_transition_model="coupled", rotor_memory_scale=0. if arm == "N" else memory)
     if scene == WAVE:
         patch["model_versions"] = {"wake_period_s": .001}
+    patch.update(overrides or {})
     config = ScenarioResolver(root).resolve(scene, overrides=patch, water_surface=surface)
     disk = tuple(round(count * scale) for count in DEFAULT_DISK_RESOLUTION)
     return prepare(config, root, disk_resolution=disk, plant_trial=plant or REQUESTS.get(arm))
