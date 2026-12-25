@@ -1,1 +1,1 @@
-condition_id,repeat_id,split,hardware_id,axes,medium,setpoint,step_direction,depth_over_R,motion,attitude,metric,window_s,tolerance,unit,basis
+condition_id,repeat_id,split,hardware_id,axes,medium,setpoint_kind,setpoint,setpoint_unit,step_direction,depth_over_R,motion,attitude,metric,window_s,tolerance,metric_unit,basis
