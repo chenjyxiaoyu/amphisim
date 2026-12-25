@@ -23,11 +23,12 @@ from amphisim.control.allocation import PriorityAllocation, x_pid_mixer
 from amphisim.control.command import AirCommand, AirCommandMap, PriorityCommandMap, hold_duty
 from amphisim.control.attitude_priority import AttitudePriority
 from amphisim.control.controller import AirPID
-from amphisim.control.registry import BoundController, research_registration
+from amphisim.control.registry import BoundController, RESEARCH_CONTROLLERS, research_registration
 from amphisim.nominal import bind_control_snapshot, bind_load_estimator, freeze_nominal, policy_tuning
 from amphisim.control.load_aware import RotorLoadEstimator
-from amphisim.control.clocks import ClockSensor
-from amphisim.control.observations import LimitedSensor, Observation, sample_ideal
+from amphisim.simulation.clocks import ClockSensor
+from amphisim.control.observations import Observation, sample_ideal
+from amphisim.simulation.sensors import LimitedSensor
 from amphisim.core.clock import FixedClock
 from amphisim.core.types import BodyState, LoadTerms, Reference, constant_array
 from amphisim.motor import BatteryParams, BusSolution, MotorParams, SharedBus, solve_shared_bus
@@ -249,11 +250,12 @@ class PreparedModel:
     controller_map: PropellerMap | None = None
     load_estimator: RotorLoadEstimator | None = None
     controller_powertrain: SharedBus | None = None
+    control: BoundController | None = None
 
     def manifest(self) -> dict:
         result = self._config.snapshot()
         result["experiment_name"] = self.experiment_name
-        if self.pid is not None or self.priority is not None:
+        if self.control is not None or self.pid is not None or self.priority is not None:
             result["control_clock"] = {"period_s": self.clock.control_period_s,
                                        "stride": self.clock.control_stride}
         result["active_capabilities"] = dict(self.implementations.keys())
@@ -296,6 +298,22 @@ class PreparedModel:
                 "weight_filter_s": self.load_estimator.tau_s,
                 "inputs": "observed_pose_and_shaft_speed_past_duty",
             }
+        if self.control is not None:
+            result["controller_id"] = self.control.mode
+            result["control_protocol"] = "research_v1"
+            result["control_identity"] = {
+                "physical_and_control_sha256": self.model_digest,
+                "command_sources": {"0": "fixed", "1": "waiting", "2": "hold", "3": "controller"},
+                "controller_version": self.control.registration.version,
+                "state_version": self.control.registration.state_version,
+                "nominal_sha256": self.control.nominal.sha256,
+                "tuning": self.control.tuning_snapshot(),
+                "parameters": self.control.parameters_snapshot(),
+                "rotor_ids": list(self.control.nominal.rotor_ids),
+                "observation_channels": ["body", "shaft", "switch"],
+                "initial_command": "plant_trim",
+            }
+            result["observations"]["command_weights"] = "controller_policy"
         return result
 
 
@@ -323,6 +341,14 @@ def prepare_control(config: ResolvedConfig, resources: str | Path) -> BoundContr
     """Assemble the C02 research controller without constructing a physical object."""
     _validate_resource_root(config, resources)
     snapshot = config.snapshot()
+    if snapshot["effective_models"]["static_map"] not in {"tabulated", "bemt_residual_v1"}:
+        raise ValueError("research controller requires a reversible static table")
+    propeller_map, _ = _load_nominal_map(config, snapshot)
+    control, _ = _bind_research(snapshot, propeller_map)
+    return control
+
+
+def _bind_research(snapshot, propeller_map):
     scenario = snapshot["scenario"]
     if scenario.get("control_protocol") != "research_v1":
         raise ValueError("independent controller assembly requires research_v1")
@@ -342,15 +368,15 @@ def prepare_control(config: ResolvedConfig, resources: str | Path) -> BoundContr
     deadline = registration.shaft_deadline_s if tuning["wet_policy"] else None
     if deadline is not None:
         sensor_options.setdefault("max_age_s", deadline)
-    sensor = LimitedSensor(**sensor_options).settings(dt)
+    limited = LimitedSensor(**sensor_options)
+    sensor = limited.settings(dt)
     if deadline is not None:
         age_bound = dt * (ceil(sensor["delay_s"] / dt - 1e-12)
                           + ceil(sensor["period_s"] / dt - 1e-12) - 1)
         if max(sensor["max_age_s"], age_bound) > deadline + 1e-12:
             raise ValueError(f"limited_sensor timing exceeds {mode} shaft validity deadline {deadline:g} s")
-    propeller_map, _ = _load_nominal_map(config, snapshot)
     nominal = freeze_nominal(snapshot, propeller_map)
-    return bind_control_snapshot(mode, nominal, tuning, parameters=params, version=version)
+    return bind_control_snapshot(mode, nominal, tuning, parameters=params, version=version), limited
 
 
 def prepare(
@@ -375,8 +401,9 @@ def prepare(
     ):
         raise ValueError("experiment_name must be a safe ID distinct from scenario_id")
     scenario = snapshot["scenario"]
-    if scenario.get("control_protocol") == "research_v1":
-        raise ValueError("research_v1 requires prepare_control until the unified dispatcher is available")
+    research = not fixed_duty and scenario.get("control_protocol") == "research_v1"
+    if research and scenario["motion_mode"] != "free":
+        raise ValueError("research_v1 requires free motion; use the prescribed or fixed-duty entry point")
     wet = scenario["crossing"] != "hover" or scenario["near_water_model"] != "off"
     if shallow_channels is not None and (not wet or scenario["contact_model"] != "disk_shallow"):
         raise ValueError("shallow channel overrides require a wet disk_shallow model")
@@ -395,6 +422,9 @@ def prepare(
             raise ValueError("the still-water physical capabilities use the built-in bindings")
         registry.update(implementations)
     required = _requested(snapshot, fixed_duty=fixed_duty)
+    if research:
+        mode = scenario["control_mode"]
+        registry[("control_mode", mode)] = RESEARCH_CONTROLLERS[mode].factory
     missing = tuple(key for key in required if not callable(registry.get(key)))
     if missing:
         raise MissingCapabilities(scenario_id, missing)
@@ -467,12 +497,17 @@ def prepare(
     mode = dict(required)["control_mode"]
     priority = priority_command = None
     sensor = None
-    if not fixed_duty and scenario["observation_mode"] == "limited":
+    control = None
+    if research:
+        if propeller_map is None:
+            raise ValueError("research controller requires a reversible static map")
+        control, sensor = _bind_research(snapshot, propeller_map)
+    elif not fixed_duty and scenario["observation_mode"] == "limited":
         settings = dict(scenario.get("limited_sensor", {}))
         if mode == "load_aware":
             settings.setdefault("max_age_s", .008)
         sensor = LimitedSensor(**settings)
-    if mode in ("pid", "air_pid", "load_aware") and (
+    if not research and mode in ("pid", "air_pid", "load_aware") and (
         propeller_map is not None or registry[("control_mode", mode)] is _IMPLEMENTATIONS[("control_mode", mode)]
     ):
         if propeller_map is None:
@@ -514,7 +549,7 @@ def prepare(
             priority_command = PriorityCommandMap(table.rpm_grid, table.thrust_N, table.torque_Nm,
                                                  electrical, allocator, attitude["speed_feedback"], scenario["crossing"] == "hover",
                                                  table.coordinate, table.speed)
-    if wet or pid is not None or priority is not None:
+    if wet or control is not None or pid is not None or priority is not None:
         trajectory = scenario["reference"]
         ref_kind = dict(required)["reference_mode"]
         yaw = scenario["yaw_reference_rad"]
@@ -545,7 +580,7 @@ def prepare(
         if propeller_map is None:
             raise ValueError("plant interpolation requires a static table")
         propeller_map = replace(propeller_map, table=replace(propeller_map.table, interpolation=plant_interpolation))
-    if fixed_duty or pid is not None or priority is not None:
+    if fixed_duty or control is not None or pid is not None or priority is not None:
         lookup = registry[static_capability]
         if lookup is PropellerMap.lookup:
             lookup_air = partial(lookup, propeller_map, mode="air")
@@ -669,6 +704,10 @@ def prepare(
             if "shallow_recovery" in sources:
                 inputs["shallow_recovery"] = sources["shallow_recovery"]
             digest = sha256(json.dumps(inputs, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    if control is not None:
+        identity = (digest or json.dumps(snapshot, sort_keys=True)) + control.nominal.sha256
+        identity += json.dumps(sensor.settings(clock.dt_s), sort_keys=True)
+        digest = sha256(identity.encode()).hexdigest()
     estimator = None
     if priority is not None and wet:
         if sensor is None:
@@ -693,7 +732,7 @@ def prepare(
         partial(pulse_term, start_s=scenario["pulse_start_s"], duration_s=scenario["pulse_duration_s"],
                 moment_xy_B=(scenario["pulse_roll_Nm"], scenario["pulse_pitch_Nm"])),
         still, heave, -expm1(-clock.dt_s / scenario["control"]["wet_detection_tau_s"]) if wet or sensor is not None else 0.0, digest, priority, priority_command, sensor,
-        json.dumps(sources, allow_nan=False), controller_map, estimator, controller_powertrain,
+        json.dumps(sources, allow_nan=False), controller_map, estimator, controller_powertrain, control,
     )
 
 
@@ -784,10 +823,20 @@ def _water_models(snapshot, root, displacement, geometry, prop, near, disk_grid)
 
 def bind_clocks(model: PreparedModel, sensor: ClockSensor) -> PreparedModel:
     """Bind an experimental observation protocol without changing the plant."""
+    if max(sensor.imu, sensor.rpm, sensor.switch) * model.clock.dt_s > 1:
+        raise ValueError("unresolved sensor rate")
+    if model.control is not None:
+        dt = model.clock.dt_s
+        deadline = model.control.registration.shaft_deadline_s
+        shaft_age_bound = dt * (ceil(sensor.delay_s / dt - 1e-12)
+                                + ceil(1 / (sensor.rpm * dt) - 1e-12) - 1)
+        if (deadline is not None and model.wet_step is not None
+                and shaft_age_bound > deadline + 1e-12):
+            raise ValueError("asynchronous shaft timing exceeds controller validity deadline")
+        binding_digest = sha256((model.model_digest + json.dumps(asdict(sensor), sort_keys=True)).encode()).hexdigest()
+        return replace(model, sensor=sensor, model_digest=binding_digest)
     if model.load_estimator is None or model.wet_step is None or not model.model_digest:
         raise ValueError("requires a checkpointable limited crossing model")
-    if max(sensor.imu,sensor.rpm,sensor.switch)*model.clock.dt_s > 1:
-        raise ValueError("unresolved sensor rate")
-    key = model.model_digest + json.dumps(asdict(sensor),sort_keys=True)
-    return replace(model,sensor=sensor,model_digest=sha256(key.encode()).hexdigest(),
-                   load_estimator=replace(model.load_estimator,max_age_s=sensor.max_age_s))
+    key = model.model_digest + json.dumps(asdict(sensor), sort_keys=True)
+    return replace(model, sensor=sensor, model_digest=sha256(key.encode()).hexdigest(),
+                   load_estimator=replace(model.load_estimator, max_age_s=sensor.max_age_s))

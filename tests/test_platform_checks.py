@@ -46,7 +46,8 @@ class PlatformChecks(unittest.TestCase):
             np.testing.assert_allclose([r["mean"] for r in rows[::8]],rows[0]["mean"],atol=1e-12)
 
     def test_unknown_permissions_and_causal_clock(self):
-        from amphisim.control.observations import Measurement,ObservationTimeout
+        from amphisim.control.observations import ObservationTimeout
+        from amphisim.simulation.sensors import Measurement
         from amphisim.control.load_aware import EstimateState
         from amphisim.validation.wave_platform import controlled
         model = controlled(15)

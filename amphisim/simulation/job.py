@@ -152,9 +152,9 @@ def _run_and_publish(model, checkpoint, directory, scratch, summary, cancelled, 
     meta["recording_level"] = level
     report = None
     diagnostics = {}
-    if result.initial_checkpoint is not None and level == "full":
+    if model.control is None and result.initial_checkpoint is not None and level == "full":
         diagnostics["initial_checkpoint.json"] = checkpoint_snapshot(result.initial_checkpoint)
-    if result.checkpoint is not None:
+    if model.control is None and result.checkpoint is not None:
         diagnostics["checkpoint.json"] = checkpoint_snapshot(result.checkpoint)
     if result.report.failure_window is not None:
         diagnostics["first_failure_window.json"] = result.report.failure_window

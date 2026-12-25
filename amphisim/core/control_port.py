@@ -129,12 +129,32 @@ class ControlDiagnostics:
     limited: ArrayLike | None = None
     load_weights: ArrayLike | None = None
     allocation_stage: int | None = None
+    thrust_limit_N: ArrayLike | None = None
+    yaw_degenerate: bool = False
+    candidate_bus_V: float = 0.
+    candidate_current_A: ArrayLike | None = None
+    inverse_requested_thrust_N: ArrayLike | None = None
+    target_thrust_clipped: ArrayLike | None = None
+    desired_axis_W: ArrayLike | None = None
+    horizontal_force_W: ArrayLike | None = None
+    load_evidence: tuple | None = None
 
     def __post_init__(self):
-        for field in ("requested_wrench", "allocated_wrench", "target_thrust_N", "target_speed_radps"):
+        for field in ("requested_wrench", "allocated_wrench", "target_thrust_N", "target_speed_radps",
+                      "thrust_limit_N", "candidate_current_A", "inverse_requested_thrust_N"):
             value = getattr(self, field)
             if value is not None:
                 object.__setattr__(self, field, vector(value, 4, field))
+        for field, size in (("desired_axis_W", 3), ("horizontal_force_W", 2)):
+            value = getattr(self, field)
+            if value is not None:
+                object.__setattr__(self, field, vector(value, size, field))
+        if self.target_thrust_clipped is not None:
+            object.__setattr__(self, "target_thrust_clipped", _switches(self.target_thrust_clipped))
+        if self.load_evidence is not None:
+            evidence = tuple(np.frombuffer(np.asarray(item).tobytes(), dtype=np.asarray(item).dtype)
+                             .reshape(np.shape(item)) for item in self.load_evidence)
+            object.__setattr__(self, "load_evidence", evidence)
         if self.limited is not None:
             object.__setattr__(self, "limited", _switches(self.limited))
         if self.load_weights is not None:

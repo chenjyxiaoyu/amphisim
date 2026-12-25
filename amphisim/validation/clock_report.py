@@ -5,7 +5,8 @@ import csv
 import numpy as np
 
 from amphisim.core.types import BodyState
-from amphisim.control.observations import SensorState, ObservationTimeout
+from amphisim.control.observations import ObservationTimeout
+from amphisim.simulation.sensors import SensorState
 from amphisim.control.load_aware import EstimateState
 from .clock_trials import setup, OUT, ARMS, sha256
 from .system_evidence import read, verify, history

@@ -3,7 +3,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
 import numpy as np
 
-from amphisim.control.clocks import ClockSensor
+from amphisim.simulation.clocks import ClockSensor
 from amphisim.simulation.build import bind_clocks
 from amphisim.simulation.run import simulate
 from .system_scope import model,ROOT,write,sha256

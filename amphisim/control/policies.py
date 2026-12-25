@@ -47,6 +47,13 @@ class PolicyEvaluation:
         return Decision(command.duty, self.next_state, ControlDiagnostics(
             command.requested_wrench, command.achieved_wrench, command.thrust_N,
             command.rpm * (tau / 60), command.limited, self.weights, command.allocation_stage,
+            thrust_limit_N=command.thrust_limit, yaw_degenerate=command.yaw_degenerate,
+            candidate_bus_V=command.candidate_bus_V, candidate_current_A=command.candidate_current_A,
+            inverse_requested_thrust_N=command.inverse_requested_thrust_N,
+            target_thrust_clipped=command.target_thrust_clipped,
+            desired_axis_W=None if self.demand is None else self.demand.desired_axis_W,
+            horizontal_force_W=None if self.demand is None else self.demand.horizontal_force_W,
+            load_evidence=self.evidence,
         ))
 
 

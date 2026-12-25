@@ -8,8 +8,9 @@ import numpy as np
 
 from amphisim.control.attitude_priority import PriorityState
 from amphisim.control.load_aware import EstimateState
-from amphisim.control.clocks import ClockState
-from amphisim.control.observations import Measurement, Observation, SensorState
+from amphisim.simulation.clocks import ClockState
+from amphisim.control.observations import Observation
+from amphisim.simulation.sensors import Measurement, SensorState
 from amphisim.core.types import BodyState
 from amphisim.environment.wake_grid import WakeFrame
 from amphisim.propeller.transition import DirectionState
@@ -24,9 +25,20 @@ class Checkpoint:
 
 def restore(model, checkpoint: Checkpoint) -> RunState:
     """Require full model identity and valid committed clock and wet state."""
-    if model.wet_step is None or model.model_digest is None or checkpoint.model_digest != model.model_digest:
-        raise ValueError("checkpoint model digest does not match the prepared crossing model")
+    if model.model_digest is None or checkpoint.model_digest != model.model_digest:
+        raise ValueError("checkpoint model digest does not match the prepared model")
     state = checkpoint.state
+    if model.control is not None:
+        dispatch = state.dispatch
+        if dispatch is None or not 0 <= dispatch.held_since_s <= model.clock.time_s(state.step):
+            raise ValueError("invalid committed research dispatch state")
+        model.control.encode_state(dispatch.controller_state)
+        if model.wet_step is None:
+            if state.step > model.clock.intervals or state.directions or state.medium is not None:
+                raise ValueError("invalid dry checkpoint state")
+            return state
+    elif model.wet_step is None or state.dispatch is not None:
+        raise ValueError("checkpoint requires a versioned crossing model")
     detection = state.wet_detection
     if (state.step > model.clock.intervals or len(state.directions) != 4
         or detection is None or detection.shape != (4,) or not np.all((0 <= detection) & (detection <= 1))
@@ -109,8 +121,11 @@ def restore(model, checkpoint: Checkpoint) -> RunState:
 
 
 def checkpoint_snapshot(checkpoint: Checkpoint) -> dict:
-    return {"schema_version": 1, "model_digest": checkpoint.model_digest,
-            "state": json_ready(asdict(checkpoint.state))}
+    if checkpoint.state.dispatch is not None:
+        raise ValueError("research dispatch has an in-memory checkpoint; portable encoding requires C05")
+    fields = asdict(checkpoint.state)
+    fields.pop("dispatch")
+    return {"schema_version": 1, "model_digest": checkpoint.model_digest, "state": json_ready(fields)}
 
 
 def load_checkpoint(path: str | Path) -> Checkpoint:

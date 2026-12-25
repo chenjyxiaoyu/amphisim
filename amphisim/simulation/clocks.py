@@ -3,7 +3,8 @@ from dataclasses import dataclass, asdict
 import numpy as np
 
 from amphisim.core.types import BodyState
-from .observations import Measurement, Observation, ObservationTimeout, SensorState, filtered_wet
+from amphisim.control.observations import Observation, ObservationTimeout, filtered_wet
+from .sensors import Measurement, SensorState
 
 WIDTH = dict(imu=13,rpm=4,switch=4)
 

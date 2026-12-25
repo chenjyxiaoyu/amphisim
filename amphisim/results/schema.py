@@ -118,6 +118,15 @@ CONTROL_FIELDS = MappingProxyType({
 })
 
 
+SCHEDULE_FIELDS = MappingProxyType({
+    "measurement_sampled_s": Field("s", "body, shaft and switch acquisition times; -1 if missing", (3,)),
+    "measurement_arrived_s": Field("s", "body, shaft and switch arrival times; -1 if missing", (3,)),
+    "control_source": Field("1", "0 fixed, 1 waiting, 2 hold, 3 controller", dtype="int64"),
+    "control_held_since_s": Field("s", "start time of the selected held duty value"),
+    "control_has_interval": Field("1", "sample has a following physical interval", dtype="bool"),
+})
+
+
 def fields_for(row, *, archive_kind=None):
     if archive_kind is None:
         archive_kind = ("wave_crossing_v1" if "wake_frame_step" in row else
@@ -130,6 +139,8 @@ def fields_for(row, *, archive_kind=None):
         fields = {**fields, **{key: value for key, value in WET_AUXILIARY_FIELDS.items() if key in row}}
     if "wake_nd_height_m" in row:
         fields = {**fields, **{key: value for key, value in WAVE_AUXILIARY_FIELDS.items() if key in row}}
+    if "measurement_sampled_s" in row:
+        fields = {**fields, **SCHEDULE_FIELDS}
     return {**fields, **{key: value for key, value in CONTROL_FIELDS.items()
                          if key in row or key not in {"horizontal_force_demand_world_N", "xy_engagement"}}} if "observation_time_s" in row else fields
 

@@ -1,6 +1,6 @@
 """Construct a run state and verify the initial air-hover equilibrium."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import tau
 
 import numpy as np
@@ -9,7 +9,7 @@ from numpy.typing import NDArray
 from amphisim.core.frames import quaternion_from_zyx, rotation_WB
 from amphisim.core.types import BodyState
 from amphisim.motor import BusSolution, advance_shaft, feedforward_duties_on_loaded_bus
-from amphisim.simulation.state import RunState
+from amphisim.simulation.state import DispatchState, RunState
 from amphisim.vehicle.assembly import assemble, rotor_terms
 
 
@@ -37,7 +37,11 @@ def initialize(model) -> tuple[RunState, TrimReport]:
     """Initialize a fresh state using the trim implementation selected at build time."""
     for (kind, _), trim in model.implementations.items():
         if kind == "trim":
-            return trim(model)
+            state, report = trim(model)
+            if model.control is not None:
+                initial = model.control.initial_state(state.duty, 0.)
+                state = replace(state, dispatch=DispatchState(initial))
+            return state, report
     raise TrimError("prepared model has no trim implementation")
 
 

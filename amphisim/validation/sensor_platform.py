@@ -5,7 +5,8 @@ from pathlib import Path
 import numpy as np
 
 from amphisim.control.load_aware import EstimateState
-from amphisim.control.observations import LimitedSensor, SensorState, ObservationTimeout
+from amphisim.control.observations import ObservationTimeout
+from amphisim.simulation.sensors import LimitedSensor, SensorState
 from amphisim.core.types import BodyState
 from .platform_closed import INCLINED,WAVE,make_model
 from .paired_trials import write

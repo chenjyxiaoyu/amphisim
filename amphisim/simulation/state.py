@@ -8,7 +8,7 @@ from numpy.typing import NDArray
 
 from amphisim.control.attitude_priority import PriorityState
 from amphisim.control.load_aware import EstimateState
-from amphisim.control.observations import SensorState
+from amphisim.simulation.sensors import SensorState
 from amphisim.core.types import BodyState, constant_array
 from amphisim.propeller.transition import DirectionState
 from amphisim.environment.wake_grid import WakeFrame
@@ -35,6 +35,13 @@ class MediumState:
                 object.__setattr__(self, name, constant_array(value))
 
 
+@dataclass(frozen=True, slots=True)
+class DispatchState:
+    controller_state: object
+    held_since_s: float = 0.
+    switch_runs: tuple[tuple[tuple[bool, ...], int], ...] = ()
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class RunState:
     body: BodyState
@@ -52,6 +59,7 @@ class RunState:
     priority: PriorityState = PriorityState()
     sensor: SensorState = SensorState()
     load_estimate: EstimateState = EstimateState()
+    dispatch: DispatchState | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.step, bool) or not isinstance(self.step, Integral) or self.step < 0:

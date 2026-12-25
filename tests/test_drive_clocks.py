@@ -21,7 +21,7 @@ class Drive(unittest.TestCase):
 
 class Clocks(unittest.TestCase):
     def test_phase(self):
-        from amphisim.control.clocks import ticks, Packet, accept
+        from amphisim.simulation.clocks import ticks, Packet, accept
         for dt in (.001,.0005,.00025):
             self.assertEqual(sum(ticks(i,dt,190) for i in range(round(1/dt))),190)
         now = Packet('rpm',.02,.022,(1.,)*4)
@@ -37,7 +37,7 @@ class Clocks(unittest.TestCase):
         from amphisim.simulation.initialize import initialize
         from amphisim.simulation.step import step, Workspace
         from amphisim.validation.clock_trials import setup,write
-        from amphisim.control.clocks import ClockSensor
+        from amphisim.simulation.clocks import ClockSensor
         from amphisim.simulation.build import bind_clocks
         with self.assertRaises(ValueError):
             ClockSensor(surface='local')
@@ -58,7 +58,7 @@ class Clocks(unittest.TestCase):
             self.assertEqual(snapshot(move(resumed,21)),snapshot(move(start,21)))
 
     def test_noise_variance(self):
-        from amphisim.control.clocks import gyro_noise
+        from amphisim.simulation.clocks import gyro_noise
         def variance(period):
             rng = np.random.default_rng(17)
             return np.var([gyro_noise(rng,period) for _ in range(5000)],axis=(0,2))
@@ -84,8 +84,8 @@ class Isolation(unittest.TestCase):
 
 
 def noise_trace(seed):
-    from amphisim.control.clocks import ClockSensor
-    from amphisim.control.observations import SensorState
+    from amphisim.simulation.clocks import ClockSensor
+    from amphisim.simulation.sensors import SensorState
     from amphisim.core.types import BodyState
     sensor = ClockSensor(seed=seed,noise=True,delay_s=.002)
     body = BodyState(np.zeros(3),np.zeros(3),np.array([1.,0,0,0]),np.zeros(3))
@@ -106,8 +106,8 @@ class Replay(unittest.TestCase):
             self.assertEqual([noise_trace(17),noise_trace(18)],list(pool.map(noise_trace,[17,18])))
 
     def test_sample_and_hold(self):
-        from amphisim.control.clocks import ClockSensor
-        from amphisim.control.observations import SensorState
+        from amphisim.simulation.clocks import ClockSensor
+        from amphisim.simulation.sensors import SensorState
         from amphisim.core.types import BodyState
         body = BodyState(np.zeros(3),np.zeros(3),np.array([1.,0,0,0]),np.zeros(3))
         for scale in (1,2,4):
