@@ -48,3 +48,20 @@ class Transfer(unittest.TestCase):
         row = balance(.2,0,0,.2,3,3,0)
         self.assertEqual(row['required_impulse'],0)
         self.assertEqual(row['loss_or_external'],0)
+
+    def test_impact_exclusion(self):
+        from amphisim.validation.film_platform import impact
+        from amphisim.validation.system_scope import model
+        traces = []
+        result = list(impact(model(dict(arm='')),1.,.25,.001,transport_trace=traces))
+        self.assertEqual(len(traces),240)
+        self.assertAlmostEqual(sum(v[False,True][0]-v[False,False][0] for v in traces)*.001,
+                               result[1]['transport_Ns'])
+        self.assertGreater(result[1]['transport_Ns'],0)
+
+    def test_diagnostic_isolation(self):
+        from amphisim.validation.transfer_jobs import setup
+        m = setup(17,'no_vortex')
+        self.assertFalse(m.wet_step.water.vortex)
+        self.assertIsNotNone(m.wet_step.water.grid)
+        self.assertIsNone(setup(17,'no_wake').wet_step.water.grid)

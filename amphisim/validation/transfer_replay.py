@@ -9,6 +9,7 @@ from amphisim.propeller.disk_shallow import targets,apply_memory,memory_rates
 from amphisim.propeller.contact_release import contact_weights
 from amphisim.propeller.release_study import external,bounded
 from amphisim.propeller.near_water import evaluate
+from amphisim.propeller import blade_film
 from amphisim.results.schema import REGIME_CODE
 from amphisim.simulation.step import Workspace,step
 from amphisim.simulation.initialize import initialize
@@ -100,9 +101,10 @@ def replay(item):
         torque_water_weight=w[:,:,1],wet_fraction=h['disk_wet_fraction'],
         up_cosine=np.array([max(0.,rotation_WB(q)[2,2]) for q in h['quaternion_wxyz']])[:,None])
     blade = m.wet_step.water.blade
-    release = np.clip(h['height_local_m']/.005,0,1)*(1-w[:,:,1])
-    raw = blade.torque_gain*blade.thickness_m/.0001*h['blade_film_wetness']*release*qa
-    film = np.maximum(0.,raw-np.maximum(0.,near.torque_increment_Nm))
+    film = blade_film.evaluate(blade,h['blade_film_wetness'],h['disk_wet_fraction'],
+        h['rpm']*np.pi/30,h['height_local_m'],w[:,:,1],qa,near.torque_increment_Nm,
+        radius=prop.params.D/2,band=prop.params.band_m,density=m.wet_step.hull.water_density_kg_m3,
+        dt_s=m.clock.dt_s).torque_Nm
     direct = w[:,:,0]*(tw-ta)
     torque = w[:,:,1]*(qw-qa)
     fixed = dict(T=ta+direct+near.thrust_increment_N,Q=qa+torque+near.torque_increment_Nm+film,

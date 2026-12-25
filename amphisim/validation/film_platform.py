@@ -65,7 +65,7 @@ def water_radius(model):
     return model.wet_step.grid.radius_m
 
 
-def impact(model,speed,roll,dt,initial_wet=False, *, dynamic=False):
+def impact(model,speed,roll,dt,initial_wet=False, *, dynamic=False, transport_trace=None):
     geo = model.displacement
     dry = model.dry_body
     ids = geo.section_ids
@@ -84,8 +84,14 @@ def impact(model,speed,roll,dt,initial_wet=False, *, dynamic=False):
         for growth in (False,True):
             added,terms = section.evaluate(wet,ids,R,body.velocity_W,np.zeros(3),zero,zero,prior,dt,
                                            growth_scale=float(growth))
+            if not growth and transport_trace is not None:
+                transport_trace.append(dict(contact=0<wet.fraction.sum()<len(ids)))
             for carry in (False,True):
                 loads = assemble(buoy,terms,*([retained] if carry else []),added_inertia=added)
+                if transport_trace is not None:
+                    transport_trace[-1][carry,growth] = np.r_[
+                        loads.force_W[2]-buoy.force_W[:,2].sum(),
+                        loads.moment_B-buoy.moment_B.sum(0)]
                 result = solve(dry,body,loads,dt,advance=False)
                 rows[carry,growth].append(np.r_[loads.force_W[2],result.acceleration_W[2],
                     terms.force_W[-len(ids):,2].sum(),loads.moment_B,wet.fraction.sum(),buoy.force_W[:,2].sum(),np.cross(wet.centroid_B,buoy.force_W@R).sum(0)])

@@ -7,7 +7,7 @@ from amphisim.simulation.checkpoint import Checkpoint,restore
 from amphisim.simulation.initialize import initialize
 from amphisim.simulation.step import Workspace,step
 from .hull_platform import immersion,pose
-from .film_platform import cycle
+from .film_platform import cycle,impact
 from .transfer_report import B,N,load,setup,LAWS
 from .surface_transfer import check_signal
 from .rotor_transfer import ROOT,OUT,rows,write,sha256,save
@@ -83,8 +83,13 @@ def faults(m):
     blade,pick,drain = [np.array([r[k] for r in wet]) for k in ('blade_kg','blade_pickup_kg','blade_drain_kg')]
     check_signal('blade',blade[1:],(blade+pick-drain)[:-1])
     reject('film_clock',blade[:-1],(blade+pick-drain)[:-1])
-    growth = h['hydro_added_inertia_6x6']
-    reject('duplicate_growth',2*np.diff(growth,axis=0),np.diff(growth,axis=0))
+    growth = []
+    impacts = list(impact(m,1.,.25,.001,transport_trace=growth))
+    growth = np.array([r[False,True][0]-r[False,False][0] for r in growth])
+    actual = np.cumsum(growth)*.001
+    independent = impacts[1]['impulse_Ns']-impacts[0]['impulse_Ns']
+    check_signal('growth total',actual[-1],independent)
+    reject('duplicate_growth',actual+np.cumsum(growth)*.001,actual)
     data = rows(OUT/'partitions.csv')
     for name,key in [('speed_swap','speed'),('missing_Q','torque'),('wrong_units','rpm')]:
         expected = np.array([float(r[key]) for r in data])
