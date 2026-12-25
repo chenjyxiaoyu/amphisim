@@ -760,6 +760,8 @@ def bind_clocks(model: PreparedModel, sensor: ClockSensor) -> PreparedModel:
     """Bind an experimental observation protocol without changing the plant."""
     if model.load_estimator is None or model.wet_step is None or not model.model_digest:
         raise ValueError("requires a checkpointable limited crossing model")
+    if max(sensor.imu,sensor.rpm,sensor.switch)*model.clock.dt_s > 1:
+        raise ValueError("unresolved sensor rate")
     key = model.model_digest + json.dumps(asdict(sensor),sort_keys=True)
     return replace(model,sensor=sensor,model_digest=sha256(key.encode()).hexdigest(),
                    load_estimator=replace(model.load_estimator,max_age_s=sensor.max_age_s))

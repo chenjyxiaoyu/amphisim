@@ -63,6 +63,9 @@ class LimitedSensor:
         return {"period_s": period, "delay_s": self.delay_s, "max_age_s": expiry,
                 "noise_std": self.noise_std, "bias": self.bias, "seed": self.seed}
 
+    def sample_clearance(self, state, step, dt, body, shaft_speed, clearance, alpha):
+        return self.sample(state, step, dt, body, shaft_speed, clearance < 0, alpha)
+
     def sample(self, state, step, dt, body, shaft_speed, wet_switch, alpha):
         time = step * dt
         period = dt if self.period_s is None else self.period_s

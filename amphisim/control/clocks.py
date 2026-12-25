@@ -10,8 +10,6 @@ WIDTH = dict(imu=13,rpm=4,switch=4)
 
 def ticks(i,dt,hz):
     stride = round(dt*1e9)*hz
-    if not 0 < stride <= 10**9:
-        raise ValueError('unresolved sensor rate')
     return i==0 or i*stride//10**9 > (i-1)*stride//10**9
 
 
@@ -66,7 +64,8 @@ class ClockSensor:
     surface: str = 'detection'
 
     def __post_init__(self):
-        if (self.surface!='detection' or not 0<=self.drop<=1 or self.max_age_s<=0
+        if (not np.isfinite((self.max_age_s,self.delay_s,self.drop,self.hysteresis_m,self.jitter_m)).all()
+                or self.surface!='detection' or not 0<=self.drop<=1 or self.max_age_s<=0
                 or min(self.delay_s,self.hysteresis_m,self.jitter_m,self.seed)<0
                 or any(type(x)!=int or x<=0 for x in (self.imu,self.rpm,self.switch))):
             raise ValueError('invalid clock protocol')
@@ -81,10 +80,11 @@ class ClockSensor:
             state = ClockState()
         now = i*dt
         queue = list(state.queue)
-        latest = {p.channel:p for p in state.latest}
+        latest = {p.channel:accept(p,None,now) for p in state.latest}
+        if any(p.stamp>now or p.arrival<p.stamp for p in queue):
+            raise ValueError('future or premature queued packet')
         latch,bias = state.latch,state.gyro_bias
-        for stream,ch in enumerate(WIDTH):
-            hz = getattr(self,ch)
+        for stream,(ch,hz) in enumerate(zip(WIDTH,(self.imu,self.rpm,self.switch))):
             if not ticks(i,dt,hz):
                 continue
             index = i*round(dt*1e9)*hz//10**9
