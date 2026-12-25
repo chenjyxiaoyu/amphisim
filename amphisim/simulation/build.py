@@ -254,6 +254,8 @@ class PreparedModel:
     controller_powertrain: SharedBus | None = None
     control: BoundController | None = None
     legacy_policy: Implementation | None = None
+    physical_digest: str | None = None
+    physical_options_json: str = "{}"
 
     def manifest(self) -> dict:
         result = self._config.snapshot()
@@ -707,8 +709,34 @@ def prepare(
             if "shallow_recovery" in sources:
                 inputs["shallow_recovery"] = sources["shallow_recovery"]
             digest = sha256(json.dumps(inputs, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    physical_digest = None
+    if implementations is None and (research or fixed_duty):
+        physical_scenario = {key: value for key, value in scenario.items() if key not in {
+            "control_mode", "control_protocol", "control", "control_parameters", "controller_version",
+            "limited_sensor", "observation_mode", "recording", "nominal_water_uncertainty_m",
+        }}
+        physical_scenario["timing"] = {key: value for key, value in scenario["timing"].items()
+                                       if key != "control_period_s"}
+        physical_inputs = {
+            "version": 1, "scenario": physical_scenario, "vehicle": snapshot["vehicle"],
+            "propulsion": snapshot["propulsion"], "environment": snapshot["environment"],
+            "plant": plant, "static_map": None if propeller_map is None else propeller_map.source_sha256,
+            "options": {key: sources[key] for key in ("disk_loads", "shallow_recovery") if key in sources},
+            "curve": None if not wet or still.curve is None else [
+                still.curve.fr_train, still.curve.x.tolist(),
+                still.curve.thrust_weight.tolist(), still.curve.torque_weight.tolist(),
+            ],
+        }
+        if wet and still.water is not None:
+            water = still.water
+            physical_inputs["waves"] = water.spectrum_snapshot()
+            physical_inputs["wake_stride"] = clock.wake_stride
+            if water.near is not None:
+                near = water.near
+                physical_inputs["near"] = [near.height_ratio.tolist(), near.disk_loading.tolist(), near.gains.tolist()]
+        physical_digest = sha256(json.dumps(physical_inputs, sort_keys=True, allow_nan=False).encode()).hexdigest()
     if control is not None:
-        identity = (digest or json.dumps(snapshot, sort_keys=True)) + control.nominal.sha256
+        identity = (digest or json.dumps(snapshot, sort_keys=True)) + control.nominal.sha256 + (physical_digest or "")
         identity += json.dumps({
             "sensor": sensor.settings(clock.dt_s), "controller_version": control.registration.version,
             "state_version": control.registration.state_version,
@@ -739,7 +767,11 @@ def prepare(
                 moment_xy_B=(scenario["pulse_roll_Nm"], scenario["pulse_pitch_Nm"])),
         still, heave, -expm1(-clock.dt_s / scenario["control"]["wet_detection_tau_s"]) if wet or sensor is not None else 0.0, digest, priority, priority_command, sensor,
         json.dumps(sources, allow_nan=False), controller_map, estimator, controller_powertrain, control,
-        legacy_priority if priority is not None else legacy_pid if pid is not None else None,
+        legacy_priority if priority is not None else legacy_pid if pid is not None else None, physical_digest,
+        json.dumps({"plant_trial": plant_trial, "plant_interpolation": plant_interpolation,
+                    "disk_weighting": disk_weighting, "disk_resolution": disk_resolution,
+                    "directional_memory": None if directional_memory is None else asdict(directional_memory),
+                    "shallow_channels": shallow_channels}, allow_nan=False),
     )
 
 

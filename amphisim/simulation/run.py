@@ -17,7 +17,7 @@ from amphisim.results.recording import History, Recorder
 from amphisim.results.schema import REGIME_CODE
 from amphisim.simulation.dispatch import COMMAND_SOURCE
 from amphisim.simulation.build import PreparedModel
-from amphisim.simulation.checkpoint import Checkpoint, restore
+from amphisim.simulation.checkpoint import Checkpoint, capture, restore
 from amphisim.simulation.initialize import TrimReport, initialize
 from amphisim.simulation.state import RunState
 from amphisim.simulation.step import StepView, Workspace, step
@@ -286,10 +286,10 @@ def simulate(
             manifest["control_initial"] = {
                 "step": state.step, "held_duty": state.duty.tolist(), "held_since_s": state.dispatch.held_since_s,
                 "state": model.control.encode_state(state.dispatch.controller_state),
-                "portable_resume": False,
+                "portable_resume": True,
             }
         if model.model_digest is not None:
-            initial_checkpoint = Checkpoint(model.model_digest, state)
+            initial_checkpoint = capture(model, state)
         if record:
             phase = "record_setup"
             created = timed(phase, recorder_factory, intervals - first + 1)
@@ -328,7 +328,7 @@ def simulate(
             phase_ns["commit"] += perf_counter_ns() - commit_started
             if advances and on_checkpoint is not None:
                 phase = "checkpoint"
-                timed(phase, on_checkpoint, Checkpoint(model.model_digest, state))
+                timed(phase, on_checkpoint, capture(model, state))
             if advances and progress is not None:
                 phase = "progress"
                 timed(phase, progress, state.step, intervals)
@@ -377,5 +377,5 @@ def simulate(
     report = RunReport(MappingProxyType(phase_ns), peak_rss_bytes, failure, acceptance, window)
     checkpoint = None
     if model.model_digest is not None and state is not None and last_valid != intervals:
-        checkpoint = Checkpoint(model.model_digest, state)
+        checkpoint = capture(model, state)
     return RunResult(status, last_valid, state, manifest, trim, history, report, initial_checkpoint, checkpoint)

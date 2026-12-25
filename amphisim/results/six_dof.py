@@ -6,6 +6,7 @@ import json
 from math import isfinite
 import os
 from pathlib import Path
+from time import perf_counter_ns
 from tempfile import TemporaryDirectory
 
 import numpy as np
@@ -104,6 +105,7 @@ def write_archive(
     directory: Path, config: dict, history: Mapping[str, np.ndarray], assessment: dict, *,
     cancelled: Callable[[], bool], render: Callable | None = None,
     diagnostics: Mapping[str, dict] | None = None, wake_archive: Path | None = None,
+    control_frames: Mapping[str, np.ndarray] | None = None,
 ) -> None:
     """Stage and validate data, then link each file without replacing an existing path."""
     if config["status"] != "complete" or not (directory / MARKER).is_file():
@@ -123,10 +125,22 @@ def write_archive(
         inventory = {}
         if level == "full":
             inventory, config["manifest"]["inventory"] = inventory_columns(history, config)
-        _json(staging / "config.json", config)
-        _json(staging / "assessment.json", assessment)
+        replay_started = perf_counter_ns()
         for name, data in (diagnostics or {}).items():
             _json(staging / name, data)
+        if control_frames is not None:
+            np.savez_compressed(staging / "control_frames.npz", **control_frames)
+            replay_files = ("control_frames.npz", "control_start.json", "control_terminal.json",
+                            "plant_start.json", "initial_checkpoint.json")
+            sizes = {name: (staging / name).stat().st_size for name in replay_files if (staging / name).is_file()}
+            count = len(control_frames["step"])
+            config["replay_input"] = {
+                "version": 1, "files": sizes, "bytes": sum(sizes.values()), "decisions": count,
+                "frame_bytes_per_decision": sizes["control_frames.npz"] / count if count else None,
+                "write_ns": perf_counter_ns() - replay_started,
+            }
+        _json(staging / "config.json", config)
+        _json(staging / "assessment.json", assessment)
         if level != "summary":
             stored = history if level == "full" else {key: history[key] for key in TRAJECTORY_FIELDS if key in history}
             np.savez(staging / "history.npz", **{**stored, "step_t": history["t"][:-1], **inventory})

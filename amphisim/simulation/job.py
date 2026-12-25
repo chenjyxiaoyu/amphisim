@@ -11,8 +11,9 @@ import numpy as np
 
 from amphisim.configuration import ScenarioResolver
 from amphisim.results.assessment import assess
+from amphisim.results.control_frames import DecisionFrames
 from amphisim.results.six_dof import (
-    ArchiveCancelled, reserve_output_dir, write_archive, write_incomplete,
+    ArchiveCancelled, json_ready, reserve_output_dir, write_archive, write_incomplete,
 )
 from amphisim.simulation.build import prepare
 from amphisim.simulation.checkpoint import checkpoint_snapshot, load_checkpoint, restore
@@ -147,14 +148,26 @@ def _run_and_publish(model, checkpoint, directory, scratch, summary, cancelled, 
         writer = WakeRecorder(scratch, first_step=0 if checkpoint is None else checkpoint.state.step,
                               last_step=model.clock.intervals, stride=model.clock.wake_stride,
                               shape=grid.damping.shape, dt_s=model.clock.dt_s, dx_m=grid.dx)
-    result = simulate(model, cancelled=cancelled, progress=progress, resume=checkpoint, on_checkpoint=None if writer is None else save_frame)
+    frames = DecisionFrames() if model.control is not None and level == "full" else None
+    terminal = None
+
+    def record_decision(view):
+        nonlocal terminal
+        if view.control_frame is not None:
+            frames.append(view.current.step, view.control_frame, view.has_interval)
+            if not view.has_interval:
+                terminal = json_ready(asdict(view.control_decision.diagnostics)) if view.control_decision.diagnostics else None
+
+    result = simulate(model, cancelled=cancelled, progress=progress, resume=checkpoint,
+                      on_sample=None if frames is None else record_decision,
+                      on_checkpoint=None if writer is None else save_frame)
     meta = _metadata(model, result)
     meta["recording_level"] = level
     report = None
     diagnostics = {}
-    if model.control is None and result.initial_checkpoint is not None and level == "full":
+    if result.initial_checkpoint is not None and level == "full":
         diagnostics["initial_checkpoint.json"] = checkpoint_snapshot(result.initial_checkpoint)
-    if model.control is None and result.checkpoint is not None:
+    if result.checkpoint is not None:
         diagnostics["checkpoint.json"] = checkpoint_snapshot(result.checkpoint)
     if result.report.failure_window is not None:
         diagnostics["first_failure_window.json"] = result.report.failure_window
@@ -175,9 +188,28 @@ def _run_and_publish(model, checkpoint, directory, scratch, summary, cancelled, 
                 wake_archive = writer.finish(history)
                 if timings is not None:
                     timings["wake_finish_and_compress"] = perf_counter_ns() - compression_start
+            replay = None
+            if frames is not None:
+                identity = result.manifest["control_identity"]
+                diagnostics["control_start.json"] = {
+                    "version": 1, "identity": identity, "initial": result.manifest["control_initial"],
+                    "nominal": model.control.nominal.export(), "dt_s": model.clock.dt_s,
+                    "intervals": model.clock.intervals, "stride": model.clock.control_stride,
+                    "period_s": model.clock.control_period_s,
+                    "sensor_timing": result.manifest["observations"]["sensor_timing"],
+                }
+                diagnostics["control_terminal.json"] = {"diagnostics": terminal}
+                if model.physical_digest is not None and result.manifest["first_sample_step"] == 0:
+                    meta["manifest"]["physical_replay_sha256"] = model.physical_digest
+                    diagnostics["plant_start.json"] = {
+                        "version": 1, "physical_digest": model.physical_digest,
+                        "rotor_ids": list(model.geometry.rotor_ids), "configuration": model._config.snapshot(),
+                        "plant_options": json.loads(model.physical_options_json),
+                    }
+                replay = frames.arrays()
             publication_start = perf_counter_ns()
             write_archive(directory, meta, history, report, cancelled=cancelled,
-                          render=render if plots else None, diagnostics=diagnostics, wake_archive=wake_archive)
+                          render=render if plots else None, diagnostics=diagnostics, wake_archive=wake_archive, control_frames=replay)
             if timings is not None:
                 timings["publish_archive"] = perf_counter_ns() - publication_start
         else:

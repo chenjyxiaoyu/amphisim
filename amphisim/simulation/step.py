@@ -14,7 +14,8 @@ from amphisim.motor import ElectricalStep, advance as advance_motor
 from amphisim.propeller import PropellerLoad
 from amphisim.simulation.still_water import StillWaterDiagnostics
 from amphisim.propeller.transition import TransitionLoads
-from amphisim.simulation.dispatch import schedule
+from amphisim.core.control_port import duty_vector
+from amphisim.simulation.dispatch import ScheduledCommand, schedule
 from amphisim.simulation.state import RunState
 from amphisim.vehicle.assembly import assemble, rotor_terms
 from amphisim.vehicle.geometry import Kinematics, kinematics
@@ -87,7 +88,7 @@ def _validate_body(body: BodyState, index: int, time_s: float, channel: str) -> 
 
 def step(
     model, state: RunState, reference: Reference | None, workspace: Workspace, *,
-    advance: bool,
+    advance: bool, issued_duty=None,
 ) -> tuple[StepView, RunState]:
     """Evaluate t[k] and return a candidate for k+1, or the same state for a sample-only call."""
     bindings = model.air_step
@@ -146,9 +147,14 @@ def step(
         terms = (bindings.damping_load(state.body.angular_velocity_B),)
     pulse = model.pulse_load(time_s)
 
-    control = schedule(model, state, reference,
-                       wet_loads.detection_clearance if wet else np.ones(4),
-                       wet_detection, float(buoyancy.force_W[:, 2].sum()) if wet else 0., extra_mass)
+    if issued_duty is None:
+        control = schedule(model, state, reference,
+                           wet_loads.detection_clearance if wet else np.ones(4),
+                           wet_detection, float(buoyancy.force_W[:, 2].sum()) if wet else 0., extra_mass)
+    else:
+        if model.control is not None or model.legacy_policy is not None or model.sensor is not None:
+            raise ValueError("issued duty replay requires a physical-only binding")
+        control = ScheduledCommand(duty_vector(issued_duty), state.sensor, None, None, (), "fixed", False)
     duty = state.duty if control.duty is state.duty else constant_array(control.duty)
     electrical = advance_motor(
         duty, speed, propeller.Q_Nm, dt_s, model.powertrain, model.shaft_layout,

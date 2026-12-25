@@ -13,6 +13,7 @@ from amphisim.results.assessment import assess
 from amphisim.results.evaluation import history_support
 from amphisim.results.domains import unknown_domains
 from amphisim.results.inventory import validate_inventory
+from amphisim.results.replay_inputs import replay_availability
 from amphisim.results.schema import AUXILIARY_FIELDS, WAKE_FIELDS, fields_for
 
 
@@ -22,6 +23,7 @@ class Archive:
     history: Mapping[str, np.ndarray]
     assessment: dict
     wake: Mapping[str, np.ndarray] | None = None
+    replay_status: Mapping[str, str | None] | None = None
 
     @property
     def capabilities(self) -> frozenset[str]:
@@ -33,11 +35,13 @@ class Archive:
             capabilities.update(("diagnostics", "replay"))
         if self.wake is not None:
             capabilities.add("wake_grid")
+        capabilities.update(name for name, reason in (self.replay_status or {}).items() if reason is None)
         return frozenset(capabilities)
 
     def require(self, capability: str) -> None:
         if capability not in self.capabilities:
-            raise ValueError(f"archive has no {capability} capability ({self.config.get('recording_level', 'full')})")
+            reason = (self.replay_status or {}).get(capability, self.config.get("recording_level", "full"))
+            raise ValueError(f"archive has no {capability} capability ({reason})")
 
 
 TRAJECTORY_FIELDS = frozenset({
@@ -125,7 +129,7 @@ def _validate_history(file, meta, *, retain):
     return arrays
 
 
-def _archive(config, history, assessment, wake=None):
+def _archive(config, history, assessment, wake=None, *, directory):
     level = config.get("recording_level", "full")
     if "evaluation" not in assessment:
         fields = config["manifest"].get("history", {}).get("fields", {})
@@ -134,7 +138,8 @@ def _archive(config, history, assessment, wake=None):
         evaluation["reconstructed"] = True
         assessment["evaluation"] = evaluation
     assessment["evaluation"]["native_history"] = history_support(level)
-    return Archive(config, history, assessment, wake)
+    return Archive(config, history, assessment, wake,
+                   MappingProxyType(replay_availability(directory, config, history)))
 
 
 def open_archive(path: str | Path) -> Archive:
@@ -159,14 +164,14 @@ def open_archive(path: str | Path) -> Archive:
         if level == "summary":
             if (directory / "history.npz").exists() or "history" in config["manifest"]:
                 raise ValueError("summary contains undeclared history")
-            return _archive(config, MappingProxyType({}), assessment)
+            return _archive(config, MappingProxyType({}), assessment, directory=directory)
         history = read_history(directory / "history.npz", config)
         dynamic = config["resolved_config"].get("wake_clock", {}).get("active", False)
         if level == "full" and (dynamic or "wake_grid" in config):
             wake = _read_wake_grid(directory, config, history)
         else:
             wake = None
-        return _archive(config, history, assessment, wake)
+        return _archive(config, history, assessment, wake, directory=directory)
     except (OSError, KeyError, TypeError, ValueError, EOFError, BadZipFile) as error:
         raise ValueError(f"invalid archive {directory}: {error}") from error
 
