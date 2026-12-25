@@ -38,3 +38,16 @@ python -m amphisim.validation.control_replay /path/to/control_start.json /path/t
 `Archive.replay_status` 分别报告两种回放的可用状态和缺项原因。`Archive.capabilities` 保留现有三维回放声明，并单独声明 `control_replay` 和 `plant_replay`。研究组从零启动的完整归档保存两类输入。`trajectory`、`summary` 和旧归档不声明缺少输入的回放能力。恢复后发布的受限决策段可以用于观测回放，指令回放要求首令前状态与完整物理时钟。
 
 `config.json` 的 `replay_input` 给出文件字节数、SHA-256、压缩后每帧字节数及输入文件写出时间。连续量使用绝对和相对容差 1e-12。姿态四元数先统一符号。决策步号、时间和有效区间标志精确比较。
+
+## 代表试次验收
+
+| 试次 | 观测决策 | 物理样本 | 新增输入 | 写出耗时 |
+|---|---:|---:|---:|---:|
+| 静水出水 PID | 10001 | 10001 | 0.56 MB | 43 ms |
+| 静水出水 load_aware | 10001 | 10001 | 0.97 MB | 52 ms |
+| 静水入水 load_aware | 10001 | 10001 | 1.35 MB | 63 ms |
+| 波谱出水 load_aware，种子 17 | 10001 | 10001 | 2.06 MB | 95 ms |
+
+四组双向验证均通过。压缩后的决策帧约 48–169 字节/帧。静水出水在桨心穿越处从第 4400 步继续，拼接后 83 个字段、10001 个样本逐值一致。短程测试覆盖首包前、非控制步和动态尾流更新前的断点。改变算法、名义配置和传感时序均被拒绝。总计 323 项测试通过。
+
+[验收明细](../runs/controller-separation/c05-v3/acceptance.json) · [全量测试](../runs/controller-separation/c05-v3/tests.log)
