@@ -73,9 +73,9 @@ def start(job):
     return m,state,trim
 
 
-def run(item):
+def run(item, *, output=None):
     name,job = item
-    dest = OUT/name
+    dest = (OUT if output is None else output)/name
     dest.mkdir(exist_ok=True)
     record = dest/'trial.json'
     raw = dest/'history.npz'

@@ -8,6 +8,7 @@ import csv
 import hashlib
 import math
 
+OUT = Path('runs/shallow-recovery/external-resolution-v1/R18')
 PAPER = Path("../paper")
 ROOT = PAPER / "data"
 G = 9.80665
@@ -89,6 +90,32 @@ def validate(z, zr, spin, rotor):
         raise ValueError("depth conversion or signed rpm")
 
 
+def analyze_trial(out,rotor,key,records,seen):
+    _,speed,_,direction = key
+    if direction not in ('WA','AW'):
+        raise ValueError('unknown traverse direction')
+    raw = np.array([(line,*map(float,v[:5])) for line,v in records])
+    digest = hashlib.sha256(raw[:,1:].tobytes()).hexdigest()
+    if digest in seen or not np.isfinite(raw).all():
+        raise ValueError(key)
+    seen.add(digest)
+    (i,j), gaps = longest_clock_segment(raw[:,1])
+    line,t,z,rpm,lift,q = raw[i:j+1].T
+    zr = z*2
+    spin = np.median(rpm)
+    validate(z[0],zr[0],spin,rotor)
+    core = (zr > -1.5)&(zr < 2.5)
+    velocity = np.polyfit(t[core],zr[core]*ROTORS[rotor][0],1)[0]
+    good = abs(velocity/float(speed)-(1 if direction=='WA' else -1)) < .08
+    drift = np.max(abs(np.diff(zr)))
+    split = 'source_check' if rotor==2 else ('reserve_speed' if round(float(speed)) in (60,140) else 'development')
+    mask = core & good & (abs(rpm)>abs(spin)*.1) & (t>.075)
+    chunk = out/f'{rotor}-{int(line[0])}.npz'
+    np.savez(chunk,raw=raw,clock=[i,j],z_R=zr,candidate=mask)
+    chunk.chmod(0o444)
+    return [rotor,*key,int(raw[0,0]),int(raw[-1,0]),int(line[0]),int(line[-1]),gaps,len(line),split,digest,velocity,spin,np.median(q),lift.min(),lift.max(),drift,mask.sum()]
+
+
 def extract(out):
     critical_depth(out)
     path = input_file(FORCE)
@@ -99,27 +126,7 @@ def extract(out):
         for rotor, sheet in [(2,2),(5,6)]:
             rows = read_rows(path,sheet,rotor,9)
             for key, records in groupby(rows,lambda r:tuple(r[1][5:])):
-                trial,speed,level,direction = key
-                raw = np.array([(line,*map(float,v[:5])) for line,v in records])
-                digest = hashlib.sha256(raw[:,1:].tobytes()).hexdigest()
-                if digest in seen or not np.isfinite(raw).all():
-                    raise ValueError(key)
-                seen.add(digest)
-                (i,j), gaps = longest_clock_segment(raw[:,1])
-                line,t,z,rpm,lift,q = raw[i:j+1].T
-                zr = z*2
-                spin = np.median(rpm)
-                validate(z[0],zr[0],spin,rotor)
-                core = (zr > -1.5)&(zr < 2.5)
-                velocity = np.polyfit(t[core],zr[core]*ROTORS[rotor][0],1)[0]
-                good = abs(velocity/float(speed)-(1 if direction=='WA' else -1)) < .08
-                drift = np.max(abs(np.diff(zr)))
-                split = 'source_check' if rotor==2 else ('reserve_speed' if round(float(speed)) in (60,140) else 'development')
-                mask = core & good & (abs(rpm)>abs(spin)*.1) & (t>.075)
-                chunk = out/f'{rotor}-{int(line[0])}.npz'
-                np.savez(chunk,raw=raw,clock=[i,j],z_R=zr,candidate=mask)
-                chunk.chmod(0o444)
-                w.writerow([rotor,*key,int(raw[0,0]),int(raw[-1,0]),int(line[0]),int(line[-1]),gaps,len(line),split,digest,velocity,spin,np.median(q),lift.min(),lift.max(),drift,mask.sum()])
+                w.writerow(analyze_trial(out,rotor,key,records,seen))
     rows = read_rows(path,4,4,9)
     header = next(rows)[1]
     with (out/'quarantine.csv').open('x') as stream:
@@ -131,6 +138,5 @@ def extract(out):
 
 
 if __name__ == '__main__':
-    out = Path('runs/shallow-recovery/external-v1')
-    out.mkdir(exist_ok=False,parents=True)
-    extract(out)
+    OUT.mkdir(exist_ok=False,parents=True)
+    extract(OUT)

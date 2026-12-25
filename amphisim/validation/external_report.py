@@ -4,9 +4,8 @@ import hashlib
 import json
 from pathlib import Path
 import numpy as np
-from .external_audit import PAPER, validate
+from .external_audit import OUT, PAPER, validate
 
-OUT = Path('runs/shallow-recovery/external-v1')
 
 
 def rows(path):
@@ -49,8 +48,16 @@ def check_partition(trials):
         raise ValueError('missing trial or duplicate content')
 
 
+def check_figures(partitions):
+    names = {'fig2_train','fig3_fast','fig3_slow','fig3_low','fig3_high'}
+    if set(partitions)!=names or set(partitions.values())!={'source_check'}:
+        raise ValueError('same-source figure leakage')
+
+
 def report():
     sources = provenance()
+    if len(rows(OUT/'quarantine.csv'))!=5710:
+        raise ValueError('Rotor 4 and 4a quarantine changed')
     trials = rows(OUT/'trial-audit.csv')
     check_partition(trials)
     if digest(OUT/'contact-depth.csv')!=digest(PAPER/'preview/contact-depth.csv'):
@@ -73,13 +80,19 @@ def report():
             if not np.all(np.diff(raw[:,0])==1) or not np.isfinite(raw).all():
                 raise ValueError('missing or invalid record')
             mask = chunk['candidate']
-            if mask.sum()!=int(r['candidate_rows']):
+            velocity = float(r['speed_actual'])
+            nominal = float(r['speed'])*(1 if r['direction']=='WA' else -1)
+            expected = ((chunk['z_R'] > -1.5)&(chunk['z_R'] < 2.5)&(s[:,1]>.075)
+                        &(abs(s[:,3])>.1*abs(np.median(s[:,3])))&(abs(velocity/nominal-1)<.08))
+            if not np.array_equal(mask,expected) or mask.sum()!=int(r['candidate_rows']):
                 raise ValueError('candidate count')
             r['reason'] = 'speed_deviation' if not mask.any() else r['split']
             r['head_excluded'] = a
             r['tail_excluded'] = len(raw)-b-1
             r['trend_rows'] = int(mask.sum()) if r['split']=='development' else 0
             r['range_verified'] = False
+            r['moving_segments'] = int(np.count_nonzero(mask & ~np.r_[False,mask[:-1]]))
+            r['fit_rows'] = 0
             r['rpm_start_s'] = s[np.flatnonzero(abs(s[:,3])>abs(float(r['rpm']))*.1)[0],1]
             # Residual against constant-speed motion, independent of load values.
             z = chunk['z_R']
@@ -109,6 +122,7 @@ def report():
                 overlap=['P01','D01 contact depths','D01 aggregate priors'],
                 external_table='BEMT 7x4.5 theoretical only',
                 voltage_ratios=(volts[1:]/volts[:-1]).mean(axis=1).tolist())
+    check_figures(data['derived'])
     (OUT/'sources.json').write_text(json.dumps(data,indent=2))
     print(counts,data['voltage_ratios'])
     (OUT/'signal-conventions.md').write_text("""D01 V1 与 P01 短等待双向 0.075 s。SS 另卷 WA 1.075 s、AW 0.15 s。

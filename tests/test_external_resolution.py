@@ -1,7 +1,7 @@
 import unittest
 import numpy as np
 from amphisim.validation.external_audit import validate, longest_clock_segment
-from amphisim.validation.external_report import check_partition
+from amphisim.validation.external_report import check_partition, check_figures
 from amphisim.validation.resolution_audit import check_clock, sequences
 from amphisim.validation.joint_analysis import align, direction
 from amphisim.validation.divergence import investigate
@@ -17,6 +17,13 @@ class ExternalAudit(unittest.TestCase):
 
     def test_clock_break(self):
         self.assertEqual(longest_clock_segment([0,.0025,.005,.001,.0035]),((0,2),1))
+
+    def test_figure_leak(self):
+        assignment = dict.fromkeys(('fig2_train','fig3_fast','fig3_slow','fig3_low','fig3_high'),'source_check')
+        check_figures(assignment)
+        assignment['fig3_fast'] = 'development'
+        with self.assertRaises(ValueError):
+            check_figures(assignment)
 
     def test_partition(self):
         trials = [dict(rotor=r,trial=i,speed=v,level=k,direction=d,

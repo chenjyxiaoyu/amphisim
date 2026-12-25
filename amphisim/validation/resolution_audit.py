@@ -1,7 +1,7 @@
 """R19. Compare checked native histories on independent axes."""
 import csv
 import numpy as np
-from .resolution_replay import DEST, OUT, verify, read, sha256, checked_start, save
+from .resolution_replay import DEST, OUT, verify, read, sha256, verified_model, save
 from .system_refinement import divergence, loads, levels, extra_levels, escalation
 from .system_evidence import metrics
 from .paired_trials import write
@@ -11,8 +11,6 @@ from .system_scope import plan
 from .joint import clocks, WAVE, WINDOWS
 from .resolution_jobs import JOBS, PARENTS, prepare
 from .recovery_motion import measure
-from .controller_scope import intervention
-from .system_scope import model
 from types import SimpleNamespace
 
 CROSS = 'DA250x192'
@@ -40,11 +38,7 @@ def native(name):
     else:
         job = (plan()|levels()|extra_levels()|escalation()|{CROSS:JOB})[name.removeprefix('feedback-')]
         verify(info['job'],job)
-        if name.startswith('feedback-'):
-            verify(info['override'],.35)
-            m = intervention(model(job),.35)
-        else:
-            m = checked_start(info)
+        m = verified_model(name,info)
     dt = job.get('dt',.001)
     verify(m.clock.dt_s,dt)
     verify(m.wet_step.grid.offset_B.shape[1],48*job.get('scale',1)**2)
@@ -53,6 +47,9 @@ def native(name):
         h = {k:src[k] for k in ('t T Q rpm force_world_N torque_body_Nm omega_body_radps position_world_m '
             'quaternion_wxyz disk_min_clearance_m control_updated observation_time_s wake_frame_step').split()}
     check_clock(h['t'],dt)
+    verify(len(h['t']),m.clock.intervals+1)
+    if h['t'][0]!=0:
+        raise ValueError('nonzero start')
     off = 'W' in job.get('arm','')
     if off:
         np.testing.assert_array_equal(h['wake_frame_step'],-1)
@@ -113,6 +110,9 @@ def report():
         verify(expected,sha256(OUT/path))
     prior = table(OUT/'refinement.csv')
     pairs = [(r['coarse'],r['fine']) for r in prior]+[('DA250',CROSS),(CROSS,'DAcross')]
+    for arm in ('N','NF'):
+        for prev in ('250','768'):
+            pairs.append((arm+prev,arm+'cross'))
     for parent in PARENTS:
         for mid,end in [('500','250'),('192','768')]:
             pairs.extend([(parent,parent+'_'+mid),(parent+'_'+mid,parent+'_'+end)])
@@ -120,12 +120,20 @@ def report():
     verify(read(root/'manifest.json')['R06/coverage.csv'],sha256(root/'R06/coverage.csv'))
     coverage = table(root/'R06/coverage.csv')
     reuse = {r['name']:r['key'] for r in table(OUT/'prior-refinement.csv')}
+    for record in coverage:
+        record['r16'] = [name for name,key in reuse.items() if key==record['key']]
+        record['unresolved'] = [field for field in ('critical','total_over','state_over','flip')
+                                if record[field]=='True']
+        record['next'] = 'retain unresolved, local event replay' if record['unresolved'] else 'prior only'
     save(DEST/'coverage.csv',coverage)
     index = {r['name']:dict(prior=reuse.get(r['name']),comparisons=[p for p in pairs
               if p[0]==r['name']]) for r in table(OUT/'system-coverage.csv')}
     for name in PARENTS:
         index.setdefault(name,dict(prior=None))['comparisons'] = [p for p in pairs if p[0]==name]
-    write(DEST/'resolution-plan.json' ,dict(index=index,pairs=pairs,new={CROSS:JOB},
+    for name,record in index.items():
+        record['next'] = ('compare per metric' if record['comparisons'] else
+                          'see R06' if record['prior'] else 'pending independent dt and disk axes')
+    write(DEST/'resolution-plan.json',dict(index=index,pairs=pairs,new={CROSS:JOB,**JOBS},
         remaining='unresolved unless directly compared or exact prior identity'))
     states,events,values,windows = [],[],[],[]
     for left,right in pairs:
