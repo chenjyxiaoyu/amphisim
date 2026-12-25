@@ -26,14 +26,28 @@ def extra():
     batch(extra_levels())
 
 
+def escalation():
+    return {'DA250':dict(arm='DA',dt=.00025,scale=1),
+            'DA768':dict(arm='DA',dt=.001,scale=4),
+            'DAcross':dict(arm='DA',dt=.00025,scale=4)}
+
+
+def escalate():
+    write(OUT/'refine-escalation.json',escalation())
+    batch(escalation())
+
+
 def report():
+    verify(read(OUT/'refine-escalation.json'),escalation())
     verify(read(OUT/'refine-plan.json'),levels())
     verify(read(OUT/'refine-extra.json'),extra_levels())
     rows = []
     for arm in ('N','NF','W','WS','DA','JQ','S'):
         for axis,suffixes in [('dt',['500','250']),('disk',['192','768'])]:
-            names = ['trim-'+arm]+[arm+s for s in suffixes if arm+s in (levels() | extra_levels())]
+            names = ['trim-'+arm]+[arm+s for s in suffixes if arm+s in (levels() | extra_levels() | escalation())]
             rows.extend(comparisons(axis,names))
+    rows.extend(comparisons('cross-disk',['DA250','DAcross']))
+    rows.extend(comparisons('cross-dt',['DA768','DAcross']))
     save(OUT/'refinement.csv',rows)
 
 
@@ -59,7 +73,7 @@ def comparisons(axis,names):
     record,previous = history(old)
     for name in names[1:]:
         info,h = history(name)
-        expected = (levels() | extra_levels())[name]
+        expected = (levels() | extra_levels() | escalation())[name]
         verify(info['job'],expected)
         model = checked_start(info)
         verify(model.wet_step.grid.offset_B.shape[1],48*expected['scale']**2)

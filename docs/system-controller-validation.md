@@ -12,6 +12,7 @@ python -m amphisim.validation.system_scope
 python -m amphisim.validation.system_replay
 python -m amphisim.validation.system_refinement
 python -c 'from amphisim.validation.system_refinement import extra; extra()'
+python -c 'from amphisim.validation.system_refinement import escalate; escalate()'
 python -m amphisim.validation.system_evidence
 python -m amphisim.validation.controller_scope
 python -m unittest discover -s tests

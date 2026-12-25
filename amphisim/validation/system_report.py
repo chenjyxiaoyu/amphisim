@@ -73,7 +73,7 @@ def publish():
     for path,digest in upstream['outputs'].items():
         verify(digest,sha256(SOURCE/path))
     notes = [
-        '# 整机适用范围', '',
+        '# 整机适用范围',
         f"R09–R15 来源 platform-v2，版本 {upstream['revision']}。逐项依据见 docs/platform-validation.md，原始摘要见 ../platform-v2/summary.json。",
         'R09 干侧记忆与几何分开。R10 只约束已采样驱动。R11 惯量重分配未定。R12 低速叶相敏感，诱导流未知。R13 携水动量未知。R14 波面复核限固定激励。R15 传感误差未标定。',
         f"标准场景双配置 {len(standards)} 次，PID {sum(r['controller']=='pid' for r in standards)} 次，纯空气 {sum(r['contact_active']=='False' for r in standards)} 次。全部为自由运动。无闭环规定输入另见 R12、R13、R14。",
@@ -84,7 +84,14 @@ def publish():
         'prior-refinement.csv 关联重放一致的既有调查。refinement.csv 中比值大于 1 标未分辨。仅给出条件化差值，禁止将未细化的交互方向用于选型。',
     ]
     for r in checks:
-        notes.append(f"- {r['coarse']} → {r['fine']}，T 峰值差与调查线之比 {float(r['T_peak_ratio_to_limit']):.3g}，任务变化 {r['mission_change']}。")
+        flags = [k for k in ('T_peak','Q_peak','T_impulse','Q_impulse')
+                 if float(r[k+'_ratio_to_limit'])>1]
+        if float(r['final_position_m'])>.005:
+            flags.append('末位置')
+        if float(r['tilt_deg'])>.5:
+            flags.append('倾角')
+        status = '、'.join(flags) if flags else '无'
+        notes.append(f"- {r['coarse']} → {r['fine']}，T 峰值差与调查线之比 {float(r['T_peak_ratio_to_limit']):.3g}，超线项 {status}，任务变化 {r['mission_change']}。")
     (OUT/'system-evidence.md').write_text('\n\n'.join(notes)+'\n')
     (OUT/'unresolved.md').write_text("""# 未决与禁止外推
 
