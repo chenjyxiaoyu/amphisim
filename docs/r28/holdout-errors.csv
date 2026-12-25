@@ -1,0 +1,1 @@
+batch,condition_id,scope,model,metric,unit,planned,valid,excluded,reason,bias,mae,rmse,repeat_sd,instrument_bound,sync_bound,total_bound,tolerance,decision,source
