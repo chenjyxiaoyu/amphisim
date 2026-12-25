@@ -24,7 +24,7 @@ from amphisim.control.command import AirCommand, AirCommandMap, PriorityCommandM
 from amphisim.control.attitude_priority import AttitudePriority
 from amphisim.control.controller import AirPID
 from amphisim.control.registry import BoundController, research_registration
-from amphisim.nominal import build_nominal, freeze_nominal
+from amphisim.nominal import bind_load_estimator, build_nominal, freeze_nominal, policy_arguments
 from amphisim.control.load_aware import RotorLoadEstimator
 from amphisim.control.clocks import ClockSensor
 from amphisim.control.observations import LimitedSensor, Observation, sample_ideal
@@ -337,7 +337,8 @@ def prepare_control(config: ResolvedConfig, resources: str | Path) -> BoundContr
                             timing.get("control_period_s"))
     propeller_map, _ = _load_nominal_map(config, snapshot)
     nominal = freeze_nominal(snapshot, propeller_map)
-    algorithm = registration.factory(build_nominal(nominal.export()), params)
+    algorithm = registration.factory(**policy_arguments(
+        scenario["control_mode"], build_nominal(nominal.export()), snapshot))
     return BoundController(scenario["control_mode"], nominal, registration, algorithm)
 
 
@@ -705,26 +706,7 @@ def _prepare_load_aware(prop, nominal, geometry, layout, waves):
     grid = DiskGrid.build(layout.axis_B, radius, prop.params.hubR,
                           rings=DEFAULT_DISK_RESOLUTION[0], sectors=DEFAULT_DISK_RESOLUTION[1])
 
-    def drive_solver(bus):
-        def solve_drive(duty, speed):
-            solved = solve_shared_bus(duty, speed, bus)
-            return solved.drive_Nm, solved.current_limited
-        return solve_drive
-
-    buses = [nominal]
-    for scale in (.9, 1.1):
-        motors = tuple(replace(motor, esc_gain=min(1., motor.esc_gain * scale))
-                       for motor in nominal.motor_params)
-        battery = replace(nominal.battery, open_circuit_voltage_V=nominal.battery.open_circuit_voltage_V * scale)
-        buses.append(SharedBus(nominal.rotor_ids, motors, battery))
-
-    def torque(speed):
-        rpm = speed * 30 / np.pi
-        return prop.lookup(rpm, "air").Q_Nm, prop.lookup(rpm, "water").Q_Nm
-
-    return RotorLoadEstimator(geometry.hub_arm_B, grid.offset_B, radius, prop.params.band_m,
-                         nominal.shaft_inertia_kg_m2, torque, tuple(map(drive_solver, buses)),
-                         water_uncertainty_m=radius if waves else 0.)
+    return bind_load_estimator(prop, nominal, geometry, grid, radius if waves else 0.)
 
 
 def _water_models(snapshot, root, displacement, geometry, prop, near, disk_grid):

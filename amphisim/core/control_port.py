@@ -126,12 +126,22 @@ class ControlDiagnostics:
     allocated_wrench: ArrayLike | None = None
     target_thrust_N: ArrayLike | None = None
     target_speed_radps: ArrayLike | None = None
+    limited: ArrayLike | None = None
+    load_weights: ArrayLike | None = None
+    allocation_stage: int | None = None
 
     def __post_init__(self):
         for field in ("requested_wrench", "allocated_wrench", "target_thrust_N", "target_speed_radps"):
             value = getattr(self, field)
             if value is not None:
                 object.__setattr__(self, field, vector(value, 4, field))
+        if self.limited is not None:
+            object.__setattr__(self, "limited", _switches(self.limited))
+        if self.load_weights is not None:
+            weights = constant_array(self.load_weights)
+            if weights.shape != (4, 2) or not np.isfinite(weights).all() or np.any((weights < 0) | (weights > 1)):
+                raise ValueError("load_weights: expected four thrust and torque weights in [0, 1]")
+            object.__setattr__(self, "load_weights", weights)
 
 
 @dataclass(frozen=True, slots=True, eq=False)

@@ -133,3 +133,100 @@ def build_nominal(data: dict) -> NominalServices:
         data["water_density_kg_m3"], data["still_water_level_m"], hull["central_height_m"],
         hull["added_mass_coefficient"], data["water_uncertainty_m"],
     )
+
+
+def bind_load_estimator(propeller, bus, geometry, disk, uncertainty):
+    """Bind the same numerical estimator using nominal-only values."""
+    from dataclasses import replace
+
+    from amphisim.control.load_aware import RotorLoadEstimator
+    from amphisim.motor import solve_shared_bus
+
+    def drive_solver(supply):
+        def solve_drive(duty, speed):
+            solved = solve_shared_bus(duty, speed, supply)
+            return solved.drive_Nm, solved.current_limited
+        return solve_drive
+
+    buses = [bus]
+    for scale in (.9, 1.1):
+        motors = tuple(replace(motor, esc_gain=min(1., motor.esc_gain * scale))
+                       for motor in bus.motor_params)
+        battery = replace(bus.battery, open_circuit_voltage_V=bus.battery.open_circuit_voltage_V * scale)
+        buses.append(SharedBus(bus.rotor_ids, motors, battery))
+
+    def torque(speed):
+        rpm = speed * 30 / np.pi
+        return propeller.lookup(rpm, "air").Q_Nm, propeller.lookup(rpm, "water").Q_Nm
+
+    return RotorLoadEstimator(geometry.hub_arm_B, disk.offset_B, propeller.params.D / 2,
+                              propeller.params.band_m, bus.shaft_inertia_kg_m2,
+                              torque, tuple(map(drive_solver, buses)),
+                              water_uncertainty_m=uncertainty)
+
+
+def policy_arguments(mode, nominal, resolved):
+    """Project nominal services into per-algorithm callables at startup."""
+    from math import expm1
+
+    from amphisim.control.allocation import PriorityAllocation, x_pid_mixer
+    from amphisim.control.attitude_priority import AttitudePriority
+    from amphisim.control.command import AirCommandMap, PriorityCommandMap
+    from amphisim.control.controller import AirPID
+    from amphisim.core.types import constant_array
+    from amphisim.vehicle.definition import DryBody
+
+    if mode == "hold_example":
+        return {}
+    prop = nominal.propeller
+    bus = nominal.powertrain
+    table = prop.table
+    scenario, attitude = resolved["scenario"], resolved["controller"]
+    hover = scenario["crossing"] == "hover"
+    wet = not hover or scenario["near_water_model"] != "off"
+    mass = resolved["vehicle"]["mass_properties"]
+    dry = DryBody(mass["dry_mass_kg"], mass["inertia_com_kg_m2"], nominal.gravity_mps2,
+                  float(np.max(np.linalg.norm(nominal.geometry.hub_arm_B, axis=1))))
+    gains = scenario["control"]
+    vertical = (gains["kp_per_s2"], gains["kd_per_s"], gains["ki_per_s3"])
+    hold = scenario["horizontal_position_hold"]
+
+    def inverse(thrust):
+        result = prop.rpm_for_thrust(thrust, "air", strict=True)
+        return result.rpm, result.Q_Nm
+
+    electrical = AirCommandMap(
+        inverse, float(table.thrust_N[0, -1]), bus.ke_kt, bus.winding_resistance_ohm,
+        bus.no_load_current_A, bus.current_limit_A, bus.esc_gain,
+        bus.battery.open_circuit_voltage_V, bus.battery.battery_resistance_ohm,
+        loaded_feedforward=hover,
+    )
+    hydro = nominal.hydrostatics if wet else None
+    if mode == "pid":
+        xy = scenario["position_control"]
+        law = AirPID(
+            dry.mass_kg, dry.gravity_mps2, dry.inertia_B, vertical, gains["integral_limit_m_s"],
+            constant_array(attitude["attitude_kp"]), constant_array(attitude["attitude_kd"]),
+            (xy["kp_per_s2"], xy["kd_per_s"]) if hold else None,
+            xy["tilt_limit_rad"], x_pid_mixer(nominal.geometry, nominal.shafts), electrical,
+        )
+        return dict(law=law, wet_alpha=-expm1(-scenario["timing"]["dt_s"] / gains["wet_detection_tau_s"]),
+                    hydrostatics=hydro, inverse=table.inverse if wet else None,
+                    maximum=table.thrust_limit if wet else None)
+    law = AttitudePriority(
+        dry.mass_kg, dry.gravity_mps2, dry.inertia_B, vertical, gains["integral_limit_m_s"],
+        tuple(attitude["priority_xy_pid"]), attitude["priority_xy_integral_limit_m_s"],
+        attitude["priority_tilt_rad"], tuple(attitude["priority_attitude_kp"]),
+        tuple(attitude["priority_attitude_kd"]), attitude["recovery_enter_rad"],
+        attitude["recovery_exit_rad"], attitude["recovery_exit_rate_radps"],
+        attitude["engage_s"], hold,
+    )
+    command_map = PriorityCommandMap(
+        table.rpm_grid, table.thrust_N, table.torque_Nm, electrical,
+        PriorityAllocation.from_geometry(nominal.geometry, nominal.shafts),
+        attitude["speed_feedback"], hover, table.coordinate, table.speed,
+    )
+    estimator = None if not wet else bind_load_estimator(
+        prop, bus, nominal.geometry, nominal.disk, nominal.water_uncertainty_m,
+    )
+    return dict(law=law, command_map=command_map, estimator=estimator, hydrostatics=hydro)
