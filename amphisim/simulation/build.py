@@ -710,7 +710,7 @@ def prepare(
                 inputs["shallow_recovery"] = sources["shallow_recovery"]
             digest = sha256(json.dumps(inputs, sort_keys=True, allow_nan=False).encode()).hexdigest()
     physical_digest = None
-    if implementations is None and (research or fixed_duty):
+    if implementations is None:
         physical_scenario = {key: value for key, value in scenario.items() if key not in {
             "control_mode", "control_protocol", "control", "control_parameters", "controller_version",
             "limited_sensor", "observation_mode", "recording", "nominal_water_uncertainty_m",
@@ -879,3 +879,17 @@ def bind_clocks(model: PreparedModel, sensor: ClockSensor) -> PreparedModel:
     key = model.model_digest + json.dumps(asdict(sensor), sort_keys=True)
     return replace(model, sensor=sensor, model_digest=sha256(key.encode()).hexdigest(),
                    load_estimator=replace(model.load_estimator, max_age_s=sensor.max_age_s))
+
+
+
+def prepare_replay_plant(model: PreparedModel) -> PreparedModel:
+    """Reassemble the physical bindings for a historical held-command diagnostic."""
+    options = json.loads(model.physical_options_json)
+    options["disk_resolution"] = tuple(options["disk_resolution"])
+    memory = options["directional_memory"]
+    if memory is not None:
+        options["directional_memory"] = DirectionalMemory(**memory)
+    plant = prepare(model._config, model._config.resource_root, fixed_duty=True, **options)
+    if model.physical_digest is None or plant.physical_digest != model.physical_digest:
+        raise ValueError("held-command replay physical identity mismatch")
+    return plant

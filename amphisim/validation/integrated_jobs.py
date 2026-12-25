@@ -6,7 +6,8 @@ import shutil
 
 import numpy as np
 from amphisim.core.types import BodyState
-from amphisim.simulation.step import step, Workspace
+from amphisim.simulation.build import prepare_replay_plant
+from amphisim.simulation.step import Workspace, bind_plant_step
 from amphisim.simulation.checkpoint import Checkpoint, restore
 from .system_scope import OUT, PAIRS, start, run, plan, write, sha256
 from .system_evidence import read, verify, history
@@ -60,15 +61,16 @@ def lock():
 def prescribed(arm):
     info,h = history('trim-')
     m,state,_ = start(dict(arm=arm,common=True))
-    m = replace(m,priority=None,sensor=None,load_estimator=None)
+    m = prepare_replay_plant(m)
+    advance = bind_plant_step(m)
     workspace = Workspace()
     data = []
     for i,t in enumerate(h['t']):
         body = BodyState(*(h[k][i] for k in FIELDS))
-        state = replace(state,body=body,duty=h['duty'][i])
+        state = replace(state,body=body)
         if i==4427:
             state = restore(m,Checkpoint(m.model_digest,state))
-        view,state = step(m,state,None,workspace,advance=i<len(h['t'])-1)
+        view,state = advance(state,None,workspace,advance=i<len(h['t'])-1,issued_duty=h['duty'][i])
         if not np.array_equal(view.duty,h['duty'][i]):
             raise ValueError('command mismatch')
         data.append(np.r_[view.propeller.T_N,view.propeller.Q_Nm,view.current.shaft_speed_radps*30/np.pi,

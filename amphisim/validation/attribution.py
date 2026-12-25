@@ -1,13 +1,13 @@
 """R27. Held-command replay precedes explicit single-factor controller trials."""
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import replace
-from functools import partial
 from pathlib import Path
 import shutil
 import numpy as np
 
 from amphisim.simulation.run import simulate
-from amphisim.simulation.step import Workspace, step
+from amphisim.simulation.build import prepare_replay_plant
+from amphisim.simulation.legacy_control import bind_historical_variant
+from amphisim.simulation.step import Workspace, bind_plant_step
 from .controller_scope import permissions
 from .integrated_report import FROZEN, OUT, read, reopen, sha256, verify, write
 from .resolution_jobs import AXES
@@ -25,26 +25,21 @@ JOBS = {f'{p}_{k}_{l}': (p,k,l) for l in ('250','768','500','192','native')
 def candidate(m, key):
     permissions(m)
     verify(.7,m.priority_command.speed_feedback)
-    if key == 'inverse':
-        change = dict(priority_command=replace(m.priority_command,loaded_feedforward=True))
-    elif key == 'integral':
-        law = replace(m.priority.args[0],integral_limit=2.)
-        change = dict(priority=partial(m.priority.func,law))
-    elif key == 'delay':
-        change = dict(sensor=replace(m.sensor,delay_s=.005))
-    else:
+    variants = {"inverse": "loaded_feedforward", "integral": "integral_limit_2", "delay": "delay_5ms"}
+    if key not in variants:
         raise ValueError(key)
-    return replace(m,**change,model_digest=None)
+    return bind_historical_variant(m, variants[key])
 
 
 def held(name):
     m,s,_ = reopen(name)
     _,h = history(name)
-    m = replace(m,priority=None,sensor=None,load_estimator=None)
+    m = prepare_replay_plant(m)
+    advance = bind_plant_step(m)
     w = Workspace()
     rows = []
     for i,duty in enumerate(h['duty']):
-        view,s = step(m,replace(s,duty=duty),None,w,advance=i<m.clock.intervals)
+        view,s = advance(s,None,w,advance=i<m.clock.intervals,issued_duty=duty)
         rows.append(np.r_[view.current.body.position_W,view.current.shaft_speed_radps*30/np.pi,
                           view.propeller.T_N,view.propeller.Q_Nm])
     ref = np.column_stack([h[k] for k in ('position_world_m','rpm','T','Q')])

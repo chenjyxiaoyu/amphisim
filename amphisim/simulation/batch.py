@@ -5,6 +5,7 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 import csv
 from dataclasses import dataclass
 import fcntl
+from hashlib import sha256
 import json
 from math import sqrt
 from multiprocessing import get_context
@@ -126,6 +127,37 @@ class Trial:
         return {"number": self.number, "seed": self.seed, "outcome": outcome, **details}
 
 
+def runtime_source_digest():
+    """Fingerprint the implementation independently of the current Git checkout."""
+    package = Path(__file__).resolve().parents[1]
+    digest = sha256()
+    for source in sorted(package.rglob("*.py")):
+        relative = source.relative_to(package)
+        if relative.parts[0] != "validation":
+            digest.update(relative.as_posix().encode() + b"\0")
+            digest.update(sha256(source.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def _controller_metadata(meta):
+    snapshot = meta["resolved_config"]
+    identity = snapshot.get("control_identity", {})
+    return {
+        "mode": snapshot["controller_id"], "protocol": snapshot.get("control_protocol", "historical"),
+        "identity": identity, "clock": snapshot.get("control_clock"),
+        "sensor_timing": snapshot["observations"].get("sensor_timing"),
+        "recording_level": meta["recording_level"],
+        "replay_inputs_declared": "replay_input" in meta,
+    }
+
+
+def _shared_controller_identity(snapshot):
+    identity = dict(snapshot.get("control_identity", {}))
+    # The combined identity is seed-specific. The nominal controller is common.
+    identity.pop("physical_and_control_sha256", None)
+    return identity
+
+
 def _matches_trial(meta, trial, plan):
     snapshot = meta["resolved_config"]
     expected = plan["resolved"]
@@ -139,6 +171,10 @@ def _matches_trial(meta, trial, plan):
         and environment["water_surface"].get("seed") == trial.seed
         and snapshot["background_wave"].get("seed") == trial.seed
         and actual_scenario == expected["scenario"]
+        and _shared_controller_identity(snapshot) == _shared_controller_identity(expected)
+        and snapshot.get("controller_id") == expected.get("controller_id")
+        and snapshot.get("control_clock") == expected.get("control_clock")
+        and snapshot["observations"] == expected["observations"]
         and {**environment, "water_surface": actual_surface} == {**expected["environment"], "water_surface": expected_surface}
         and all(snapshot[key] == expected[key] for key in ("vehicle", "propulsion", "controller", "effective_models", "static_table"))
     )
@@ -166,7 +202,8 @@ def _run_trial(trial, directory, root, plan, stop_file, cancelled=None):
                 return trial.row("program_error", error="resolved trial inputs differ from the batch plan")
             row = trial.row(classify_trial(meta, outcome), status=meta["status"],
                             evaluation=outcome.get("evaluation"), stability=outcome.get("stability"), checks=outcome.get("checks"),
-                            failure=meta.get("failure"), peak_rss_bytes=meta["runtime"]["peak_rss_bytes"])
+                            failure=meta.get("failure"), peak_rss_bytes=meta["runtime"]["peak_rss_bytes"],
+                            controller=_controller_metadata(meta))
             if row["outcome"] in {"io_error", "program_error"}:
                 return row
             _json(staged / "trial.json", row)
@@ -178,7 +215,7 @@ def _run_trial(trial, directory, root, plan, stop_file, cancelled=None):
         return trial.row("program_error", error=f"{type(error).__name__}: {error}")
 
 
-def _committed(directory, trial, plan):
+def _committed(directory, trial, plan, root):
     path = directory / trial.name
     if path.is_symlink():
         raise ValueError(f"unsafe trial path: {path}")
@@ -191,9 +228,22 @@ def _committed(directory, trial, plan):
     if (row["number"] != trial.number or row["seed"] != trial.seed or row["outcome"] not in OUTCOMES
         or row["status"] != meta["status"] or not _matches_trial(meta, trial, plan)):
         raise ValueError(f"trial metadata disagrees with plan: {trial.name}")
+    if "control_identity" in plan["resolved"]:
+        config = ScenarioResolver(root).resolve(plan["scenario"], overrides={
+            **plan["overrides"], "wave_seed": trial.seed,
+        })
+        identity = prepare(config, root).manifest()["control_identity"]
+        if meta["resolved_config"]["control_identity"] != json_ready(identity):
+            raise ValueError(f"trial controller and physical identity changed: {trial.name}")
+        if row.get("controller") != _controller_metadata(meta):
+            raise ValueError(f"trial controller metadata disagrees with archive: {trial.name}")
     if meta["status"] == "complete":
         archive = open_archive(path)
         row["evaluation"] = archive.assessment["evaluation"]
+        if row.get("controller", {}).get("replay_inputs_declared") and not {
+            "control_replay", "plant_replay",
+        } <= archive.capabilities:
+            raise ValueError(f"trial replay capability degraded: {trial.name}")
         if classify_trial(archive.config, archive.assessment) != row["outcome"]:
             raise ValueError(f"trial outcome disagrees with archive: {trial.name}")
     if row["outcome"] in {"io_error", "program_error", "incomplete"}:
@@ -362,6 +412,8 @@ def run_batch(scenario, seeds, output, *, resource_root, workers=1, resume=False
     model = prepare(config, root)
     plan = {"schema_version": 1, "scenario": scenario, "seeds": list(seeds),
             "overrides": patch, "resolved": model.manifest()}
+    if model.control is not None:
+        plan["runtime_source_sha256"] = runtime_source_digest()
     limit = min(len(seeds), _worker_limit(workers, model, patch["recording"]["level"]))
     if resume:
         if not str(output).strip() or Path(output).is_symlink():
@@ -389,7 +441,7 @@ def _schedule(directory, plan, root, snapshot, limit, cancelled, progress):
     stop_file = directory / ".stop"
     stop_file.unlink(missing_ok=True)
     trials = [Trial(i, seed) for i, seed in enumerate(plan["seeds"], 1)]
-    initial = [_committed(directory, trial, plan) for trial in trials]
+    initial = [_committed(directory, trial, plan, root) for trial in trials]
     rows = [row if row is not None else trial.row("incomplete") for trial, row in zip(trials, initial, strict=True)]
     pending = [trial for trial, row in zip(trials, initial, strict=True) if row is None]
     if pending:

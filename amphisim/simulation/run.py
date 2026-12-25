@@ -18,7 +18,7 @@ from amphisim.results.schema import REGIME_CODE
 from amphisim.simulation.dispatch import COMMAND_SOURCE
 from amphisim.simulation.build import PreparedModel
 from amphisim.simulation.checkpoint import Checkpoint, capture, restore
-from amphisim.simulation.initialize import TrimReport, initialize
+from amphisim.simulation.initialize import PlantStart, TrimReport, initialize
 from amphisim.simulation.state import RunState
 from amphisim.simulation.step import StepView, Workspace, step
 
@@ -240,19 +240,22 @@ def simulate(
     cancelled: Callable[[], bool] | None = None, record: bool = True,
     recorder_factory: Callable[[int], Recorder] = Recorder,
     resume: Checkpoint | None = None,
+    plant_start: PlantStart | None = None,
     on_checkpoint: Callable[[Checkpoint], None] | None = None,
     on_sample: Callable[[StepView], None] | None = None,
 ) -> RunResult:
     """Run from trim through the final sample, publishing each candidate after its write."""
     if model.air_step is None:
         raise ValueError("simulation requires prepared runtime bindings")
+    if resume is not None and plant_start is not None:
+        raise ValueError("choose either a shared plant start or a restart")
     restored = None if resume is None else restore(model, resume)
     if on_checkpoint is not None and model.model_digest is None:
         raise ValueError("checkpoints require a versioned crossing model")
     first = 0 if restored is None else restored.step
     started = perf_counter_ns()
     phase_ns = dict.fromkeys(("initialize", "record_setup", "cancel_check", "step", "record",
-                              "commit", "progress", "history", "assessment", "checkpoint", "total"), 0)
+                              "commit", "progress", "history", "assessment", "checkpoint", "control_compute", "total"), 0)
 
     def timed(phase: str, action, *args, **kwargs):
         start = perf_counter_ns()
@@ -279,7 +282,7 @@ def simulate(
     phase = "initialize"
     try:
         if restored is None:
-            state, trim = timed(phase, initialize, model)
+            state, trim = timed(phase, initialize, model, plant_start=plant_start)
         else:
             state = restored
         if model.control is not None:
@@ -324,6 +327,7 @@ def simulate(
 
             commit_started = perf_counter_ns()
             state = candidate
+            phase_ns["control_compute"] += view.control_compute_ns
             last_valid = index
             phase_ns["commit"] += perf_counter_ns() - commit_started
             if advances and on_checkpoint is not None:

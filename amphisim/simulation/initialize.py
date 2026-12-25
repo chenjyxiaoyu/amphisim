@@ -33,16 +33,38 @@ class TrimError(ValueError):
     """The requested hover equilibrium cannot be initialized."""
 
 
-def initialize(model) -> tuple[RunState, TrimReport]:
-    """Initialize a fresh state using the trim implementation selected at build time."""
-    for (kind, _), trim in model.implementations.items():
-        if kind == "trim":
-            state, report = trim(model)
-            if model.control is not None:
-                initial = model.control.initial_state(state.duty, 0.)
-                state = replace(state, dispatch=DispatchState(initial))
-            return state, report
-    raise TrimError("prepared model has no trim implementation")
+@dataclass(frozen=True, slots=True, eq=False)
+class PlantStart:
+    physical_digest: str
+    state: RunState
+    trim: TrimReport
+
+
+def freeze_plant_start(model) -> PlantStart:
+    """Trim one plant before any algorithm receives a frame."""
+    if model.physical_digest is None or model.control is not None or model.legacy_policy is not None:
+        raise ValueError("common start requires a versioned physical-only model")
+    state, trim = initialize(model)
+    return PlantStart(model.physical_digest, state, trim)
+
+
+def initialize(model, *, plant_start: PlantStart | None = None) -> tuple[RunState, TrimReport]:
+    """Initialize the selected controller from a local or shared physical trim."""
+    if plant_start is not None:
+        if model.physical_digest != plant_start.physical_digest or plant_start.state.step != 0:
+            raise ValueError("shared trim does not match the prepared physical model")
+        state, report = plant_start.state, plant_start.trim
+    else:
+        for (kind, _), trim in model.implementations.items():
+            if kind == "trim":
+                state, report = trim(model)
+                break
+        else:
+            raise TrimError("prepared model has no trim implementation")
+    if model.control is not None:
+        initial = model.control.initial_state(state.duty, 0.)
+        state = replace(state, dispatch=DispatchState(initial))
+    return state, report
 
 
 def trim_air(model) -> tuple[RunState, TrimReport]:

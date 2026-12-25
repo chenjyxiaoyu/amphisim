@@ -2,11 +2,12 @@
 from concurrent.futures import ProcessPoolExecutor
 import csv
 import json
-from dataclasses import asdict, replace
+from dataclasses import asdict
 
 import numpy as np
 
 from amphisim.simulation.run import simulate
+from amphisim.simulation.legacy_control import bind_historical_variant
 from .contact_baseline import sha256
 from .paired_trials import write
 from .platform_checks import save
@@ -30,8 +31,7 @@ def intervention(model,gain):
     scenario = model.configuration['scenario']
     verify(('load_aware','limited',NOMINAL_GAIN,TEST_GAIN),(scenario['control_mode'],scenario['observation_mode'],
                                             model.priority_command.speed_feedback,gain))
-    return replace(model,priority_command=replace(model.priority_command,speed_feedback=gain),
-                   model_digest=None)
+    return bind_historical_variant(model, "feedback_035")
 
 
 def check_lock():

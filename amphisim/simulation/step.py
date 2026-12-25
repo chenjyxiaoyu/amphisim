@@ -63,6 +63,7 @@ class StepView:
     has_interval: bool = True
     control_status: ControlStatus = ControlStatus()
     record_schedule: bool = False
+    control_compute_ns: int = 0
 
 
 class StepError(RuntimeError):
@@ -200,7 +201,7 @@ def _step(
                     control.recovering, control.extended, control.horizontal,
                     model.powertrain.shaft_inertia_kg_m2 if film_inertia is None
                     else model.powertrain.shaft_inertia_kg_m2 + film_inertia, control.evidence, control.switches,
-                    control.stamps, control.source, control.frame, control.decision, control.held_since_s, advance, control.status, model.sensor is not None)
+                    control.stamps, control.source, control.frame, control.decision, control.held_since_s, advance, control.status, model.sensor is not None, control.compute_ns)
     if next_body is None:
         return view, state
     candidate = RunState(next_body, electrical.shaft.omega_next_radps, duty,

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from math import tau
+from time import perf_counter_ns
 from types import MappingProxyType
 
 import numpy as np
@@ -53,6 +54,7 @@ class ScheduledCommand:
 
     status: ControlStatus = ControlStatus()
     recovering: bool = False
+    compute_ns: int = 0
 
 
 def _measure(model, state, clearance, now):
@@ -132,7 +134,9 @@ def _research(model, state, reference, now, ready, sample):
             now, model.clock.control_period_s, reference, observation.body, observation.shaft_speed_radps,
             switches, *stamps, state.duty, current.held_since_s, runs,
         )
+        started = perf_counter_ns()
         decision = model.control.compute(frame, current.controller_state)
+        compute_ns = perf_counter_ns() - started
         command = _archive_command(decision)
     except Exception as error:
         if getattr(error, "channel", None) is not None:
@@ -148,6 +152,7 @@ def _research(model, state, reference, now, ready, sample):
         horizontal=None if info is None else info.horizontal_force_W,
         evidence=None if info is None else info.load_evidence,
         held_since_s=since, status=status, recovering=model.control.status(decision.next_state).recovering,
+        compute_ns=compute_ns,
     )
 
 

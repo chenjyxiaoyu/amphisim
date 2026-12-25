@@ -11,7 +11,8 @@ from amphisim.propeller.release_study import external,bounded
 from amphisim.propeller.near_water import evaluate
 from amphisim.propeller import blade_film
 from amphisim.results.schema import REGIME_CODE
-from amphisim.simulation.step import Workspace,step
+from amphisim.simulation.build import prepare_replay_plant
+from amphisim.simulation.step import Workspace, bind_plant_step
 from amphisim.simulation.initialize import initialize
 from amphisim.simulation.checkpoint import Checkpoint,restore
 from .system_evidence import history
@@ -71,15 +72,16 @@ def prepare(seed):
 
 def feedback(m,h):
     state,_ = initialize(m)
-    m = replace(m,priority=None,sensor=None,load_estimator=None)
+    m = prepare_replay_plant(m)
+    advance = bind_plant_step(m)
     workspace = Workspace()
     out = []
     for i,t in enumerate(h['t']):
         body = BodyState(*(h[k][i] for k in FIELDS))
-        state = replace(state,body=body,duty=h['duty'][i])
+        state = replace(state,body=body)
         if i==4427:
             state = restore(m,Checkpoint(m.model_digest,state))
-        view,state = step(m,state,None,workspace,advance=i<len(h['t'])-1)
+        view,state = advance(state,None,workspace,advance=i<len(h['t'])-1,issued_duty=h['duty'][i])
         np.testing.assert_array_equal(view.duty,h['duty'][i])
         out.append([view.propeller.T_N,view.propeller.Q_Nm,view.current.shaft_speed_radps*30/np.pi])
     return dict(zip(('T','Q','rpm'),np.array(out).transpose(1,0,2)))
