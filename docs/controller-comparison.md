@@ -54,3 +54,20 @@ python -m amphisim.validation.control_comparison_followup \
 五个完整归档复核均通过双向回放，其中两例在原任务判据下仍报告失败。以固定观测和控制周期独立使用 0.5 ms 物理步长及 192 点桨盘细化五个相关工况。倾斜出水的任务判定在细化后均保持。对 `hub_curve + PID`，时间细化使末位置变化约 5.65 m，峰值倾角变化约 73.3°，背景面和局部面合计有 8 项逐桨事件序列差异。该失败轨迹和载荷不宜作定量结论。波谱种子 17 的 `disk_shallow + PID` 在基准过水窗中的推力峰值约 9.89 N。两条细化轴的轨迹指标均在线内，部分峰值和冲量超出 R19 调查线，相关载荷指标仍需更细证据。两种接触模型的实桨适用性仍受理论静态表和缺少过水测量的限制。
 
 [历史回归表](../runs/controller-separation/c06-v3/historical.csv) · [研究对照表](../runs/controller-separation/c06-v3/research.csv) · [配对与完整结果](../runs/controller-separation/c06-v3/comparison.json) · [历史失败复现](../runs/controller-separation/c06-verification/historical-mission-failures.json) · [完整回放与细化](../runs/controller-separation/c06-followup-v2/followup.json)
+
+## 资源与测试
+
+同机、同 Conda 环境、单进程且 BLAS 单线程。静水出水使用 1 ms、10 s、full 和关闭绘图。原版 `4bd184d` 与当前代码交错执行，各三次，表内为中位数。研究控制器另外对同一个 `load_aware + hub_curve` 模型各运行一次 summary 与 full。
+
+| 试次 | 运行时间 s | 峰值 RSS MiB | 整份归档 MB |
+|---|---:|---:|---:|
+| 原历史执行路径 | 23.37 | 68.83 | 54.69 |
+| 当前历史执行路径 | 23.42 | 68.87 | 54.69 |
+| 研究 summary | 49.07 | 73.13 | 0.12 |
+| 研究 full | 49.30 | 89.72 | 59.64 |
+
+当前历史路径的运行时间中位数变化约 +0.22%。研究 full 的回放输入占 0.97 MB，控制计算约 2.44 ms/决策。1 ms 是仿真时钟。完整波谱归档的尾流网格另计。
+
+工作区收集 325 项测试，干净检出收集 120 项，全部通过。两者的数量差来自本地忽略的历史套件。干净检出包含本工单的入口、交错运行及已有检查点回放测试和所需模块。
+
+[性能明细](../runs/controller-separation/c06-verification/performance.json) · [工作区测试](../runs/controller-separation/c06-verification/final-tests.log) · [干净检出测试](../runs/controller-separation/c06-verification/final-clean-tests.log) · [验收汇总](../runs/controller-separation/c06-verification/acceptance.json)
