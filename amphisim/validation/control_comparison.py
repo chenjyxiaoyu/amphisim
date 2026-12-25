@@ -63,10 +63,18 @@ def _regression(reference, scenario, result):
                     first = {"field": name, "step": int(location[0]), "time_s": current["t"][location[0]],
                              "component": location[1:], "expected": before[location], "actual": after[location]}
         fields = len(original.files)
-    old_mission = old["acceptance"]["passed"]
-    new_mission = result.report.acceptance["passed"]
-    return {"matched": first is None and old["status"] == result.status and old_mission == new_mission,
-            "first_difference": first, "historical_mission": old_mission, "fields": fields}
+    prior, current_report = old["acceptance"], result.report.acceptance
+    old_mission = prior["passed"]
+    new_mission = current_report["passed"]
+    events_equal = prior["crossings"] == current_report["crossings"]
+    common_checks = prior["checks"].keys() & current_report["checks"].keys()
+    changed_checks = sorted(key for key in common_checks if prior["checks"][key] != current_report["checks"][key])
+    return {"matched": first is None and events_equal and not changed_checks and
+            old["status"] == result.status and old_mission == new_mission,
+            "first_difference": first, "historical_mission": old_mission, "fields": fields,
+            "events_equal": events_equal, "changed_checks": changed_checks,
+            "added_checks": sorted(current_report["checks"].keys() - prior["checks"].keys()),
+            "retired_checks": sorted(prior["checks"].keys() - current_report["checks"].keys())}
 
 
 def _loads(history, rotor_ids):
@@ -212,12 +220,32 @@ def _run_pair(job):
     return [_run(case, start, model) for case, model in zip(cases, models, strict=True)]
 
 
+def _historical_supplements(root, reference, output, seal):
+    rows = []
+    for entry in seal["trials"]:
+        if entry["mission"] is not False:
+            continue
+        name = entry["id"]
+        directory = reference / name
+        for field in ("trial.json", "history.npz"):
+            if digest(directory / field) != entry["sha256"][field]:
+                raise ValueError(f"historical fingerprint mismatch: {name}/{field}")
+        metadata = json.loads((directory / "trial.json").read_text())
+        model = prepare(ScenarioResolver(root).resolve(metadata["scenario"], overrides=metadata["overrides"]), root)
+        run = simulate(model)
+        rows.append({"id": name, "status": run.status, "mission": run.report.acceptance["passed"],
+                     "first_failure": run.report.acceptance.get("first_failure"),
+                     "regression": _regression(reference, name, run)})
+    _dump(output / "historical-mission-failures.json", rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--supplements-only", action="store_true")
     args = parser.parse_args()
     reference = args.baseline.resolve()
     seal = json.loads((reference / "baseline.json").read_text())
@@ -229,7 +257,10 @@ def main():
                 if digest(reference / row["id"] / name) != row["sha256"][name]:
                     raise ValueError(f"historical fingerprint mismatch: {row['id']}/{name}")
     output = args.output.resolve()
-    output.mkdir(parents=True, exist_ok=False)
+    output.mkdir(parents=True, exist_ok=args.supplements_only)
+    if args.supplements_only:
+        _historical_supplements(root, reference, output, seal)
+        return
     historical_jobs = [(root, reference, output, "historical", scenario, None, None) for scenario in historical]
     research_jobs = [(root, reference, output, *factors) for factors in product(SCENARIOS, CONTACTS)]
     with ProcessPoolExecutor(max_workers=args.workers, max_tasks_per_child=1) as pool:
@@ -243,6 +274,7 @@ def main():
         pairs.append({"scenario": first["scenario"], "contact": first["contact"],
                       "runs": [first["id"], second["id"]], "comparable": not differences and a["physical_initial"] is not None,
                       "identity_mismatches": differences})
+    _historical_supplements(root, reference, output, seal)
     _dump(output / "comparison.json", {"source_sha256": runtime_source_digest(), "historical": historical_rows, "research": research_rows, "pairs": pairs})
 
 
