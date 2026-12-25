@@ -65,7 +65,7 @@ def water_radius(model):
     return model.wet_step.grid.radius_m
 
 
-def impact(model,speed,roll,dt,initial_wet=False):
+def impact(model,speed,roll,dt,initial_wet=False, *, dynamic=False):
     geo = model.displacement
     dry = model.dry_body
     ids = geo.section_ids
@@ -88,14 +88,21 @@ def impact(model,speed,roll,dt,initial_wet=False):
                 loads = assemble(buoy,terms,*([retained] if carry else []),added_inertia=added)
                 result = solve(dry,body,loads,dt,advance=False)
                 rows[carry,growth].append(np.r_[loads.force_W[2],result.acceleration_W[2],
-                    terms.force_W[-len(ids):,2].sum(),loads.moment_B,wet.fraction.sum(),buoy.force_W[:,2].sum()])
+                    terms.force_W[-len(ids):,2].sum(),loads.moment_B,wet.fraction.sum(),buoy.force_W[:,2].sum(),np.cross(wet.centroid_B,buoy.force_W@R).sum(0)])
         prior = wet.fraction
     for (carry,growth),values in rows.items():
         data = np.array(values)
         contact = (data[:,6]>0)&(data[:,6]<len(ids))
         first,last = np.flatnonzero(contact)[[0,-1]]
         peak = first+data[first:last+1,0].argmax()
-        yield dict(initial_wet=initial_wet,start_s=first*dt,end_s=(last+1)*dt,
+        extra = {}
+        if dynamic:
+            force = data[:,0]-data[:,7]
+            torque = data[:,3:6]-data[:,8:11]
+            extra = dict(dynamic_peak_N=force[contact].max(),
+                         dynamic_moment_Nms=(torque[contact].sum(0)*dt).tolist(),
+                         dynamic_peak_Nm=abs(torque[contact]).max(axis=0).tolist())
+        yield dict(**extra,initial_wet=initial_wet,start_s=first*dt,end_s=(last+1)*dt,
             contact_impulse_Ns=data[contact,0].sum()*dt,dynamic_Ns=(data[contact,0]-data[contact,7]).sum()*dt,
             speed=speed,roll=roll,dt=dt,carry=carry,growth=growth,peak_N=data[peak,0],
             peak_s=peak*dt,impulse_Ns=data[:,0].sum()*dt,transport_Ns=data[:,2].sum()*dt,
