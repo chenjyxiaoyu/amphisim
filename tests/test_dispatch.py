@@ -179,3 +179,25 @@ class DispatchTests(unittest.TestCase):
                 np.testing.assert_array_equal(continued.history["duty"], full.history["duty"][last + 1:])
                 self.assertEqual(continued.final_state.dispatch.controller_state,
                                  full.final_state.dispatch.controller_state)
+
+    def test_legacy_async_channel_columns_and_changed_hold_time(self):
+        from amphisim.core.types import Reference
+
+        scenario = ScenarioResolver(ROOT).resolve("still_exit", overrides={
+            "control_mode": "load_aware", "timing": {"duration_s": .012},
+            "reference": {"reference_start_s": .001, "reference_duration_s": .011, "target_z_m": -.3999},
+        })
+        model = bind_clocks(prepare(scenario, ROOT), ClockSensor(delay_s=.001))
+        result = simulate(model)
+        self.assertEqual(result.status, "complete")
+        np.testing.assert_allclose(result.history["measurement_sampled_s"][7], [0., .006, .006])
+
+        model = prepare(ScenarioResolver(ROOT).resolve("hover"), ROOT)
+        state, _ = initialize(model)
+        workspace = Workspace()
+        _, state = step(model, state, None, workspace, advance=True)
+        ref = Reference(.001, [0., 0., .41], [0., 0., 0.], 0.)
+        view, _ = step(model, state, ref, workspace, advance=True)
+        self.assertTrue(view.control_updated)
+        self.assertNotEqual(tuple(view.duty), tuple(state.duty))
+        self.assertEqual(view.held_since_s, .001)

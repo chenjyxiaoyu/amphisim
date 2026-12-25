@@ -27,6 +27,13 @@ def sample_ideal(body: BodyState, shaft_speed_radps: NDArray[np.float64]) -> Obs
 class ObservationTimeout(RuntimeError):
     channel = "limited_observation"
 
+    @classmethod
+    def expired(cls, channel, now, sampled):
+        detail = "first measurement missing" if sampled is None else f"last sampled at {sampled:g} s"
+        error = cls(f"{channel} expired at {now:g} s ({detail})")
+        error.channel = channel
+        return error
+
 
 
 def filtered_wet(previous, switch, alpha):

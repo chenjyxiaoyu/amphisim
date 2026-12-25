@@ -115,7 +115,7 @@ class ClockSensor:
                 latest[key] = accept(packet,latest.get(key),now)
         for ch in WIDTH:
             if now-(latest[ch].stamp if ch in latest else 0)>self.max_age_s+1e-12:
-                raise ObservationTimeout(f'{ch} expired at {now:g}')
+                raise ObservationTimeout.expired(ch, now, latest[ch].stamp if ch in latest else None)
         frame = None
         detection = state.detection
         if len(latest)==3:

@@ -2,19 +2,30 @@
 
 from dataclasses import dataclass
 from math import tau
+from types import MappingProxyType
 
 import numpy as np
 
 from amphisim.control.command import AirCommand
 from amphisim.control.attitude_priority import PriorityState
 from amphisim.control.load_aware import EstimateState
+from amphisim.control.policies import priority_status
 from amphisim.control.observations import Observation, ObservationTimeout
-from amphisim.core.control_port import ControlFrame, Decision, Stamp
+from amphisim.core.control_port import ControlFrame, ControlStatus, Decision, Stamp
 from amphisim.simulation.clocks import ClockState
 from amphisim.simulation.sensors import SensorState
 from amphisim.simulation.state import DispatchState
-from amphisim.simulation.still_water import control_hydrostatics
-from amphisim.vehicle.geometry import kinematics
+
+
+COMMAND_SOURCE = MappingProxyType({"fixed": 0, "waiting": 1, "hold": 2, "controller": 3})
+
+
+@dataclass(frozen=True, slots=True)
+class SensorSample:
+    observation: Observation | None
+    switches: tuple[bool, ...] | None
+    stamps: tuple[Stamp | None, ...]
+    state: SensorState
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,10 +51,8 @@ class ScheduledCommand:
     evidence: tuple | None = None
     held_since_s: float = 0.
 
-    @property
-    def recovering(self):
-        priority = getattr(self.dispatch.controller_state, "priority", None) if self.dispatch else None
-        return (self.priority if priority is None else priority).recovering
+    status: ControlStatus = ControlStatus()
+    recovering: bool = False
 
 
 def _measure(model, state, clearance, now):
@@ -52,7 +61,7 @@ def _measure(model, state, clearance, now):
     stamps = ()
     sensor = state.sensor
     if model.sensor is None:
-        return model.air_step.observe(state.body, state.shaft_speed_radps), None, (), sensor
+        return SensorSample(model.air_step.observe(state.body, state.shaft_speed_radps), None, (), sensor)
     sensor = model.sensor.sample_clearance(
         sensor, state.step, model.clock.dt_s, state.body, state.shaft_speed_radps,
         clearance, model.wet_detection_alpha,
@@ -74,8 +83,8 @@ def _measure(model, state, clearance, now):
         shaft = stamps[1] if stamps else None
         sampled = 0. if shaft is None else shaft.sampled_s
         if deadline is not None and now - sampled > deadline + 1e-12:
-            raise ObservationTimeout(f"shaft expired at {now:g} s (sampled at {sampled:g} s)")
-    return observation, switches, stamps, sensor
+            raise ObservationTimeout.expired("shaft", now, None if shaft is None else shaft.sampled_s)
+    return SensorSample(observation, switches, stamps, sensor)
 
 
 def _archive_command(decision):
@@ -104,17 +113,19 @@ def _append_run(runs, switches):
     return (*runs, (switches, 1))
 
 
-def _research(model, state, reference, now, ready, observation, switches, stamps, sensor):
+def _research(model, state, reference, now, ready, sample):
     current = state.dispatch
     if current is None:
         raise ValueError("research dispatch requires initialized controller state")
+    observation, switches, stamps, sensor = sample.observation, sample.switches, sample.stamps, sample.state
+    status = model.control.status(current.controller_state)
     runs = _append_run(current.switch_runs, switches)
     if not ready:
         return ScheduledCommand(
             state.duty, sensor, observation, switches, stamps,
             "waiting" if observation is None else "hold", True,
             dispatch=DispatchState(current.controller_state, current.held_since_s, runs),
-            held_since_s=current.held_since_s,
+            held_since_s=current.held_since_s, status=status, recovering=status.recovering,
         )
     try:
         frame = ControlFrame(
@@ -136,7 +147,7 @@ def _research(model, state, reference, now, ready, observation, switches, stamps
         axis=None if info is None else info.desired_axis_W,
         horizontal=None if info is None else info.horizontal_force_W,
         evidence=None if info is None else info.load_evidence,
-        held_since_s=since,
+        held_since_s=since, status=status, recovering=model.control.status(decision.next_state).recovering,
     )
 
 
@@ -144,65 +155,43 @@ class ControlDispatchError(RuntimeError):
     channel = "controller"
 
 
-def _historical(model, state, reference, now, ready, observation, switches, stamps, sensor,
-                wet_detection, buoyancy_N, added_mass):
-    """Keep historical privileged inputs and test injection inside this adapter."""
-    closed = model.pid is not None or model.priority is not None
+def _historical(model, state, reference, now, ready, sample, wet_detection, buoyancy_N, added_mass):
+    """Evaluate the assembly-selected compatibility policy after the common tick gate."""
+    observation, switches, stamps, sensor = sample.observation, sample.switches, sample.stamps, sample.state
+    policy = model.legacy_policy
+    closed = policy is not None and (model.pid is not None or model.priority is not None)
     extended = model.priority is not None or model.sensor is not None
+    prior = priority_status(state.priority)
+    status = prior if model.priority is not None else ControlStatus(state.height_integral_m_s)
     estimate = state.load_estimate
     if model.load_estimator is not None and not estimate.commands:
         estimate = estimate.issue(now, state.duty)
-    values = dict(integral=state.height_integral_m_s, priority=state.priority, estimate=estimate)
+    values = dict(integral=state.height_integral_m_s, priority=state.priority, estimate=estimate,
+                  status=status, recovering=prior.recovering)
     if not closed or not ready:
         duty = state.duty if closed else model.air_step.command(state.duty)
         source = "fixed" if not closed else "waiting" if observation is None else "hold"
-        return ScheduledCommand(duty, sensor, observation, switches, stamps, source, extended, **values)
-
-    wet = model.wet_step is not None
-    period = model.clock.control_period_s
-    if wet and (model.priority is not None or model.sensor is not None):
-        points = kinematics(model.geometry, observation.body)
-        buoyancy_N, added_mass = control_hydrostatics(model, points, observation.body.position_W[2])
+        return ScheduledCommand(duty, sensor, observation, switches, stamps, source, extended,
+                                held_since_s=state.legacy_held_since_s, **values)
     try:
-        if model.priority is not None:
-            if model.load_estimator is not None:
-                weights, estimate, evidence = model.load_estimator.update(
-                    estimate, now, stamps[1].sampled_s if stamps else now, observation, period)
-            else:
-                weights, evidence = np.zeros((4, 2)), None
-            demand = model.priority(observation, reference, state.priority, period,
-                                    buoyancy_N=buoyancy_N, added_mass_kg=added_mass)
-            command = model.priority_command.compute(demand, observation.shaft_speed_radps, weights)
-            values.update(priority=demand.feedback(float(command.thrust_N.sum())),
-                          axis=demand.desired_axis_W, horizontal=demand.horizontal_force_W,
-                          evidence=evidence,
-                          estimate=estimate if model.load_estimator is None else estimate.issue(now, command.duty))
-        else:
-            detection = wet_detection if model.sensor is None else sensor.detection
-            in_water = np.zeros(4, dtype=bool) if detection is None else np.asarray(detection) > .5
-            weights = np.repeat(in_water[:, None], 2, axis=1).astype(float)
-            options = {}
-            if wet:
-                table = model.controller_map.table
-                options = dict(buoyancy_N=buoyancy_N, added_mass_kg=added_mass,
-                               inverse=lambda thrust: table.inverse(thrust, in_water),
-                               max_thrust_N=table.thrust_limit(in_water))
-            command, integral = model.pid(observation, reference, state.height_integral_m_s, period, **options)
-            values.update(integral=integral)
+        result = policy(model, state, reference, sample, wet_detection, (buoyancy_N, added_mass), now, estimate)
     except Exception as error:
         if getattr(error, "channel", None) is not None:
             raise
         raise ControlDispatchError(str(error)) from error
-    return ScheduledCommand(command.duty, sensor, observation, switches, stamps, "controller", extended,
-                            True, command, weights=weights, **values)
+    since = state.legacy_held_since_s if np.array_equal(result.command.duty, state.duty) else now
+    return ScheduledCommand(result.command.duty, sensor, observation, switches, stamps, "controller", extended,
+                            True, result.command, weights=result.weights, axis=result.axis,
+                            horizontal=result.horizontal, evidence=result.evidence,
+                            integral=result.integral, priority=result.priority, estimate=result.estimate,
+                            held_since_s=since, status=status, recovering=result.priority.recovering)
 
 
 def schedule(model, state, reference, clearance, wet_detection, buoyancy_N, added_mass):
     """Evaluate the current sample without publishing any state."""
     now = model.clock.time_s(state.step)
-    observation, switches, stamps, sensor = _measure(model, state, clearance, now)
-    ready = state.step % model.clock.control_stride == 0 and observation is not None
+    sample = _measure(model, state, clearance, now)
+    ready = state.step % model.clock.control_stride == 0 and sample.observation is not None
     if model.control is not None:
-        return _research(model, state, reference, now, ready, observation, switches, stamps, sensor)
-    return _historical(model, state, reference, now, ready, observation, switches, stamps, sensor,
-                       wet_detection, buoyancy_N, added_mass)
+        return _research(model, state, reference, now, ready, sample)
+    return _historical(model, state, reference, now, ready, sample, wet_detection, buoyancy_N, added_mass)

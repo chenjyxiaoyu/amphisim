@@ -61,7 +61,8 @@ class ImportTests(unittest.TestCase):
                                 "amphisim.simulation.initialize", "amphisim.simulation.reference",
                                 "amphisim.simulation.static_heave", "amphisim.simulation.still_water",
                                 "amphisim.simulation.water", "amphisim.simulation.clocks",
-                                "amphisim.simulation.sensors",
+                                "amphisim.simulation.sensors", "amphisim.simulation.dispatch",
+                                "amphisim.simulation.legacy_control",
                             }:
                                 # Assembly binds the startup strategy, with no reverse import.
                                 continue

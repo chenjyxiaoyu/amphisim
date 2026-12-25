@@ -15,6 +15,7 @@ from amphisim.results.assessment import assess
 from amphisim.results.comparison import difference_window
 from amphisim.results.recording import History, Recorder
 from amphisim.results.schema import REGIME_CODE
+from amphisim.simulation.dispatch import COMMAND_SOURCE
 from amphisim.simulation.build import PreparedModel
 from amphisim.simulation.checkpoint import Checkpoint, restore
 from amphisim.simulation.initialize import TrimReport, initialize
@@ -109,16 +110,15 @@ def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
         "solve_residual": view.body_solution.residual,
     }
     dispatch = view.current.dispatch
-    priority = view.current.priority
+    status = view.control_status
     if dispatch is not None:
-        algorithm = dispatch.controller_state
-        priority = getattr(algorithm, "priority", priority)
-        row["height_integral_m_s"] = getattr(algorithm, "integral", priority.height_integral)
+        row["height_integral_m_s"] = status.height_integral
+    if view.record_schedule:
         stamps = view.observation_stamps or (None,) * 3
         row.update(
             measurement_sampled_s=[-1. if stamp is None else stamp.sampled_s for stamp in stamps],
             measurement_arrived_s=[-1. if stamp is None else stamp.arrived_s for stamp in stamps],
-            control_source={"fixed": 0, "waiting": 1, "hold": 2, "controller": 3}[view.control_source],
+            control_source=COMMAND_SOURCE[view.control_source],
             control_held_since_s=view.held_since_s,
             control_has_interval=view.has_interval,
         )
@@ -141,9 +141,9 @@ def _sample_row(view: StepView) -> tuple[dict, tuple[str, ...]]:
             allocation_candidate_current_A=command.candidate_current_A if allocated else np.zeros(4),
             recovering=view.recovery_active,
             horizontal_force_demand_world_N=np.zeros(2) if view.horizontal_force_demand_W is None else view.horizontal_force_demand_W,
-            xy_engagement=priority.engagement,
+            xy_engagement=status.engagement,
             desired_thrust_axis_world=np.zeros(3) if view.desired_axis_W is None else view.desired_axis_W,
-            priority_integrals_m_s=[*priority.xy_integral, priority.height_integral],
+            priority_integrals_m_s=[*status.xy_integral, status.height_integral if status.priority_active else 0.],
         )
     wet = view.wet_diagnostics
     if wet is not None:
@@ -282,6 +282,12 @@ def simulate(
             state, trim = timed(phase, initialize, model)
         else:
             state = restored
+        if model.control is not None:
+            manifest["control_initial"] = {
+                "step": state.step, "held_duty": state.duty.tolist(), "held_since_s": state.dispatch.held_since_s,
+                "state": model.control.encode_state(state.dispatch.controller_state),
+                "portable_resume": False,
+            }
         if model.model_digest is not None:
             initial_checkpoint = Checkpoint(model.model_digest, state)
         if record:

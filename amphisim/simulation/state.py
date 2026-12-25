@@ -60,6 +60,7 @@ class RunState:
     sensor: SensorState = SensorState()
     load_estimate: EstimateState = EstimateState()
     dispatch: DispatchState | None = None
+    legacy_held_since_s: float = 0.
 
     def __post_init__(self) -> None:
         if isinstance(self.step, bool) or not isinstance(self.step, Integral) or self.step < 0:

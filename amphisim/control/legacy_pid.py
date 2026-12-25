@@ -18,7 +18,7 @@ class HistoricalPID:
         if self.policy.inverse is None:
             wet[:] = False
         command, following = pid_command(
-            self.policy.law, observation, reference, integral, period, wet,
+            self.policy.law.compute, observation, reference, integral, period, wet,
             self.policy.inverse, self.policy.maximum, (buoyancy_N, added_mass_kg),
         )
         return PolicyEvaluation(command, PIDState(following, detection),

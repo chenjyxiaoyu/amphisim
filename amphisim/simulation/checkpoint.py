@@ -125,6 +125,8 @@ def checkpoint_snapshot(checkpoint: Checkpoint) -> dict:
         raise ValueError("research dispatch has an in-memory checkpoint; portable encoding requires C05")
     fields = asdict(checkpoint.state)
     fields.pop("dispatch")
+    if fields["legacy_held_since_s"] == 0.:
+        fields.pop("legacy_held_since_s")
     return {"schema_version": 1, "model_digest": checkpoint.model_digest, "state": json_ready(fields)}
 
 

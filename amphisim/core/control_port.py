@@ -140,15 +140,24 @@ class ControlDiagnostics:
     load_evidence: tuple | None = None
 
     def __post_init__(self):
-        for field in ("requested_wrench", "allocated_wrench", "target_thrust_N", "target_speed_radps",
-                      "thrust_limit_N", "candidate_current_A", "inverse_requested_thrust_N"):
-            value = getattr(self, field)
-            if value is not None:
-                object.__setattr__(self, field, vector(value, 4, field))
-        for field, size in (("desired_axis_W", 3), ("horizontal_force_W", 2)):
-            value = getattr(self, field)
-            if value is not None:
-                object.__setattr__(self, field, vector(value, size, field))
+        if self.requested_wrench is not None:
+            object.__setattr__(self, "requested_wrench", vector(self.requested_wrench, 4, "requested_wrench"))
+        if self.allocated_wrench is not None:
+            object.__setattr__(self, "allocated_wrench", vector(self.allocated_wrench, 4, "allocated_wrench"))
+        if self.target_thrust_N is not None:
+            object.__setattr__(self, "target_thrust_N", vector(self.target_thrust_N, 4, "target_thrust_N"))
+        if self.target_speed_radps is not None:
+            object.__setattr__(self, "target_speed_radps", vector(self.target_speed_radps, 4, "target_speed_radps"))
+        if self.thrust_limit_N is not None:
+            object.__setattr__(self, "thrust_limit_N", vector(self.thrust_limit_N, 4, "thrust_limit_N"))
+        if self.candidate_current_A is not None:
+            object.__setattr__(self, "candidate_current_A", vector(self.candidate_current_A, 4, "candidate_current_A"))
+        if self.inverse_requested_thrust_N is not None:
+            object.__setattr__(self, "inverse_requested_thrust_N", vector(self.inverse_requested_thrust_N, 4, "inverse_requested_thrust_N"))
+        if self.desired_axis_W is not None:
+            object.__setattr__(self, "desired_axis_W", vector(self.desired_axis_W, 3, "desired_axis_W"))
+        if self.horizontal_force_W is not None:
+            object.__setattr__(self, "horizontal_force_W", vector(self.horizontal_force_W, 2, "horizontal_force_W"))
         if self.target_thrust_clipped is not None:
             object.__setattr__(self, "target_thrust_clipped", _switches(self.target_thrust_clipped))
         if self.load_evidence is not None:
@@ -162,6 +171,17 @@ class ControlDiagnostics:
             if weights.shape != (4, 2) or not np.isfinite(weights).all() or np.any((weights < 0) | (weights > 1)):
                 raise ValueError("load_weights: expected four thrust and torque weights in [0, 1]")
             object.__setattr__(self, "load_weights", weights)
+
+
+@dataclass(frozen=True, slots=True)
+class ControlStatus:
+    """Small public summary of the controller state at a sample boundary."""
+
+    height_integral: float = 0.
+    xy_integral: tuple[float, float] = (0., 0.)
+    engagement: float = 0.
+    recovering: bool = False
+    priority_active: bool = False
 
 
 @dataclass(frozen=True, slots=True, eq=False)

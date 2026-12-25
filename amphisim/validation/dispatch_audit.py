@@ -41,8 +41,12 @@ def _short_legacy(root, base, output):
         fields = ("t", "position_world_m", "velocity_world_mps", "quaternion_wxyz",
                   "omega_body_radps", "rpm", "T", "Q", "duty", "effective_duty",
                   "bus", "I", "control_updated", "height_integral_m_s")
-        actual = {key: result.history[key] for key in fields}
+
         with np.load(directory / "history.npz") as history:
+            diagnostic_fields = ("command_rpm", "target_thrust_N", "command_curve_weights", "recovering",
+                                 "priority_integrals_m_s", "requested_wrench", "allocated_wrench")
+            fields += tuple(key for key in diagnostic_fields if key in history.files)
+            actual = {key: result.history[key] for key in fields}
             for index in range(count):
                 delta = first_difference(
                     {key: json_value(history[key][index]) for key in fields},

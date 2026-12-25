@@ -34,7 +34,9 @@ from amphisim.core.types import BodyState, LoadTerms, Reference, constant_array
 from amphisim.motor import BatteryParams, BusSolution, MotorParams, SharedBus, solve_shared_bus
 from amphisim.propeller import PropellerLoad, PropellerMap
 from amphisim.configuration.plant_trial import apply_trial, parameters
+from amphisim.simulation.dispatch import COMMAND_SOURCE
 from amphisim.simulation.initialize import trim_air
+from amphisim.simulation.legacy_control import legacy_pid, legacy_priority
 from amphisim.simulation.reference import HoverReference, LinearReference, SmoothReference
 from amphisim.simulation.static_heave import trim_still
 from amphisim.simulation.still_water import StillWaterBindings, buoyancy, sample, wave_evaluation
@@ -251,6 +253,7 @@ class PreparedModel:
     load_estimator: RotorLoadEstimator | None = None
     controller_powertrain: SharedBus | None = None
     control: BoundController | None = None
+    legacy_policy: Implementation | None = None
 
     def manifest(self) -> dict:
         result = self._config.snapshot()
@@ -303,7 +306,7 @@ class PreparedModel:
             result["control_protocol"] = "research_v1"
             result["control_identity"] = {
                 "physical_and_control_sha256": self.model_digest,
-                "command_sources": {"0": "fixed", "1": "waiting", "2": "hold", "3": "controller"},
+                "command_sources": {str(code): name for name, code in COMMAND_SOURCE.items()},
                 "controller_version": self.control.registration.version,
                 "state_version": self.control.registration.state_version,
                 "nominal_sha256": self.control.nominal.sha256,
@@ -706,7 +709,10 @@ def prepare(
             digest = sha256(json.dumps(inputs, sort_keys=True, allow_nan=False).encode()).hexdigest()
     if control is not None:
         identity = (digest or json.dumps(snapshot, sort_keys=True)) + control.nominal.sha256
-        identity += json.dumps(sensor.settings(clock.dt_s), sort_keys=True)
+        identity += json.dumps({
+            "sensor": sensor.settings(clock.dt_s), "controller_version": control.registration.version,
+            "state_version": control.registration.state_version,
+        }, sort_keys=True)
         digest = sha256(identity.encode()).hexdigest()
     estimator = None
     if priority is not None and wet:
@@ -733,6 +739,7 @@ def prepare(
                 moment_xy_B=(scenario["pulse_roll_Nm"], scenario["pulse_pitch_Nm"])),
         still, heave, -expm1(-clock.dt_s / scenario["control"]["wet_detection_tau_s"]) if wet or sensor is not None else 0.0, digest, priority, priority_command, sensor,
         json.dumps(sources, allow_nan=False), controller_map, estimator, controller_powertrain, control,
+        legacy_priority if priority is not None else legacy_pid if pid is not None else None,
     )
 
 

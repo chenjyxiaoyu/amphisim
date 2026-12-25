@@ -7,7 +7,7 @@ from typing import Protocol
 
 import numpy as np
 
-from amphisim.core.control_port import ControlDiagnostics, ControlFrame, Decision, duty_vector
+from amphisim.core.control_port import ControlDiagnostics, ControlFrame, ControlStatus, Decision, duty_vector
 from .attitude_priority import PriorityState
 from .command import AirCommand, PriorityCommandMap
 from .controller import AirPID
@@ -57,13 +57,13 @@ class PolicyEvaluation:
         ))
 
 
-def pid_command(law, observation, reference, integral, period, weights, inverse, maximum, hydro):
+def pid_command(compute, observation, reference, integral, period, weights, inverse, maximum, hydro):
     options = {}
     if inverse is not None:
         options = dict(buoyancy_N=hydro[0], added_mass_kg=hydro[1],
                        inverse=lambda thrust: inverse(thrust, weights),
                        max_thrust_N=maximum(weights))
-    return law.compute(observation, reference, integral, period, **options)
+    return compute(observation, reference, integral, period, **options)
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,7 +87,7 @@ class PIDPolicy:
         wet = np.asarray(detection) > .5 if self.inverse is not None else np.zeros(4, dtype=bool)
         obs = Observation(frame.body, frame.shaft_speed_radps)
         hydro = self.hydrostatics(frame.body) if self.hydrostatics is not None else (0., 0.)
-        command, integral = pid_command(self.law, obs, frame.reference, state.integral,
+        command, integral = pid_command(self.law.compute, obs, frame.reference, state.integral,
                                         frame.period_s, wet, self.inverse, self.maximum, hydro)
         return PolicyEvaluation(command, PIDState(integral, tuple(map(float, detection))),
                                 np.repeat(wet[:, None], 2, axis=1).astype(float))
@@ -111,23 +111,42 @@ class LoadAwarePolicy:
 
     def evaluate(self, frame: ControlFrame, state: LoadAwareState) -> PolicyEvaluation:
         obs = Observation(frame.body, frame.shaft_speed_radps)
-        estimate, evidence = state.estimate, None
-        if self.estimator is None:
-            weights = np.zeros((4, 2))
-        else:
-            weights, estimate, evidence = self.estimator.update(
-                estimate, frame.now_s, frame.shaft_time.sampled_s, obs, frame.period_s)
-        buoyancy, added = self.hydrostatics(frame.body) if self.hydrostatics is not None else (0., 0.)
-        demand = self.law.request(obs, frame.reference, state.priority, frame.period_s,
-                                  buoyancy_N=buoyancy, added_mass_kg=added)
-        command = self.command_map.compute(demand, frame.shaft_speed_radps, weights)
-        priority = demand.feedback(float(command.thrust_N.sum()))
-        following = estimate if self.estimator is None else estimate.issue(frame.now_s, command.duty)
-        return PolicyEvaluation(command, LoadAwareState(priority, following), weights, demand,
-                                evidence, estimate)
+        hydro = self.hydrostatics(frame.body) if self.hydrostatics is not None else (0., 0.)
+        return priority_evaluation(
+            self.law.request, self.command_map, self.estimator, obs, frame.reference,
+            state, frame.period_s, frame.now_s, frame.shaft_time.sampled_s, hydro,
+        )
 
     def compute(self, frame: ControlFrame, state: LoadAwareState) -> Decision:
         return self.evaluate(frame, state).decision()
+
+
+def priority_evaluation(request, command_map, estimator, observation, reference,
+                        state, period, now, sampled, hydro):
+    estimate, evidence = state.estimate, None
+    if estimator is None:
+        weights = np.zeros((4, 2))
+    else:
+        weights, estimate, evidence = estimator.update(estimate, now, sampled, observation, period)
+    demand = request(observation, reference, state.priority, period,
+                     buoyancy_N=hydro[0], added_mass_kg=hydro[1])
+    command = command_map.compute(demand, observation.shaft_speed_radps, weights)
+    priority = demand.feedback(float(command.thrust_N.sum()))
+    following = estimate if estimator is None else estimate.issue(now, command.duty)
+    return PolicyEvaluation(command, LoadAwareState(priority, following), weights, demand, evidence, estimate)
+
+
+def pid_status(state):
+    return ControlStatus(height_integral=state.integral)
+
+
+def priority_status(state):
+    return ControlStatus(state.height_integral, state.xy_integral, state.engagement,
+                         state.recovering, priority_active=True)
+
+
+def load_aware_status(state):
+    return priority_status(state.priority)
 
 
 def _number(value):

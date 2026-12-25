@@ -6,9 +6,9 @@ import json
 from types import MappingProxyType
 from typing import Callable, Protocol
 
-from amphisim.core.control_port import ControlFrame, Decision, duty_vector
+from amphisim.core.control_port import ControlFrame, ControlStatus, Decision, duty_vector
 from .policies import (LoadAwarePolicy, LoadAwareState, PIDPolicy, PIDState,
-                       decode_load_aware, decode_pid, encode_state)
+                       decode_load_aware, decode_pid, encode_state, load_aware_status, pid_status)
 
 
 class Controller(Protocol):
@@ -47,6 +47,7 @@ class Registration:
     encode: Callable
     decode: Callable
     shaft_deadline_s: float | None = None
+    status: Callable = lambda state: ControlStatus()
 
 
 LEGACY_MODES = frozenset({"pid", "load_aware"})
@@ -54,10 +55,10 @@ RESEARCH_CONTROLLERS = MappingProxyType({
     "hold_example": Registration(1, 1, int, empty_parameters, lambda setup, params: HoldExample(),
                                  counter, counter),
     "pid": Registration(1, 1, PIDState, empty_parameters,
-                        lambda setup, params: PIDPolicy(**setup.pid_arguments()), encode_state, decode_pid),
+                        lambda setup, params: PIDPolicy(**setup.pid_arguments()), encode_state, decode_pid, status=pid_status),
     "load_aware": Registration(1, 1, LoadAwareState, empty_parameters,
                                lambda setup, params: LoadAwarePolicy(**setup.load_aware_arguments()),
-                               encode_state, decode_load_aware, .008),
+                               encode_state, decode_load_aware, .008, load_aware_status),
 })
 
 
@@ -106,6 +107,10 @@ class BoundController:
             raise ValueError("controller must return a Decision")
         self._validate_state_type(decision.next_state)
         return decision
+
+    def status(self, state) -> ControlStatus:
+        self._validate_state_type(state)
+        return self.registration.status(state)
 
     def encode_state(self, state):
         self._validate_state_type(state)

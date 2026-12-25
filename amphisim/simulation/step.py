@@ -8,7 +8,7 @@ from numpy.typing import NDArray
 
 from amphisim.control.command import AirCommand
 from amphisim.control.observations import Observation, filtered_wet
-from amphisim.core.control_port import ControlFrame, Decision, Stamp
+from amphisim.core.control_port import ControlFrame, ControlStatus, Decision, Stamp
 from amphisim.core.types import BodyLoads, BodySolution, BodyState, Reference, constant_array
 from amphisim.motor import ElectricalStep, advance as advance_motor
 from amphisim.propeller import PropellerLoad
@@ -59,6 +59,8 @@ class StepView:
     control_decision: Decision | None = None
     held_since_s: float = 0.
     has_interval: bool = True
+    control_status: ControlStatus = ControlStatus()
+    record_schedule: bool = False
 
 
 class StepError(RuntimeError):
@@ -180,7 +182,7 @@ def step(
                     control.recovering, control.extended, control.horizontal,
                     model.powertrain.shaft_inertia_kg_m2 if film_inertia is None
                     else model.powertrain.shaft_inertia_kg_m2 + film_inertia, control.evidence, control.switches,
-                    control.stamps, control.source, control.frame, control.decision, control.held_since_s, advance)
+                    control.stamps, control.source, control.frame, control.decision, control.held_since_s, advance, control.status, model.sensor is not None)
     if next_body is None:
         return view, state
     candidate = RunState(next_body, electrical.shaft.omega_next_radps, duty,
@@ -188,5 +190,6 @@ def step(
                          height_integral_m_s=control.integral, directions=directions,
                          hull_fraction=hull_fraction, wet_detection=wet_detection, medium=medium,
                          priority=control.priority, sensor=control.sensor, load_estimate=control.estimate,
-                         dispatch=control.dispatch)
+                         dispatch=control.dispatch,
+                         legacy_held_since_s=control.held_since_s if control.dispatch is None else 0.)
     return view, candidate
