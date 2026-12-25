@@ -77,8 +77,13 @@ def summarize(rows):
         for e in evaluations:
             status = "unknown"
             if e and axis == "domains":
-                status = ("outside" if any(d["status"] == "outside" for d in e[axis].values())
-                          else "no_known_exceedance")
+                statuses = {d["status"] for d in e[axis].values()}
+                if "outside" in statuses:
+                    status = "outside"
+                elif "known" in statuses:
+                    status = "no_known_exceedance"
+                elif statuses == {"not_applicable"}:
+                    status = "not_applicable"
             elif e:
                 status = e[axis]["status"]
             totals[status] = totals.get(status, 0) + 1

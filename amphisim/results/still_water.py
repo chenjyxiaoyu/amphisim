@@ -98,6 +98,20 @@ def assess_still(history, manifest):
             window = stability_masks(clearance[k:], error[k:], vz[k:], tilt[k:])
             criteria = {key: bool(initial[key] and window[key].all()) for key in initial}
             stability = "passed" if all(criteria.values()) else "failed"
+            if stability == "failed":
+                violations = []
+                for channel, good in criteria.items():
+                    if good:
+                        continue
+                    index = k if not initial[channel] else k + int(np.argmax(~window[channel]))
+                    time = start if not initial[channel] else float(t[index])
+                    rotor = None
+                    if channel == "target_side":
+                        values = at_start[0] if not initial[channel] else clearance[index]
+                        rotor = ids[int(np.argmin(values))]
+                    violations.append(dict(step=round(t[index] / dt), time_s=float(time),
+                                           channel=channel, rotor=rotor))
+                metrics["stability_first_anomaly"] = min(violations, key=lambda x: x["time_s"])
             metrics["stability_criteria"] = criteria
             metrics["stability_window_start_s"] = float(start)
             metrics["stability_max_vertical_error_m"] = float(max(abs(at_start[1][2]), abs(error[k:, 2]).max()))

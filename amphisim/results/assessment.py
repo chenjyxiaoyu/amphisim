@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from amphisim.results.evaluation import evaluate
+from amphisim.results.evaluation import evaluate, residual_valid
 from amphisim.results.crossing import detect_crossings
 from amphisim.results.domains import assess_domains, unknown_domains
 from amphisim.results.still_water import assess_still, object_current_limit
@@ -86,7 +86,7 @@ def _assess_acceptance(history, manifest: dict) -> dict:
         rule("winding_current_in_range", ((history["I"] >= 0) & (history["I"] <= current_limit)).all(axis=1), "I")
         rule("bus_converged", history["bus_converged"] & (history["bus"] >= 0)
              & (abs(history["bus_residual_V"]) < 1e-8), "bus")
-        rule("body_residual", (history["solve_residual"] >= 0) & (history["solve_residual"] <= 1e-10),
+        rule("body_residual", residual_valid(history["solve_residual"]),
              "solve_residual")
         rule("duty_in_range", ((history["duty"] >= 0) & (history["duty"] <= 1)).all(axis=1), "duty")
         position = history["position_world_m"]

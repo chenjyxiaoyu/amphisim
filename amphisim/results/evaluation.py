@@ -41,6 +41,10 @@ def check(h, key, invalid, unit, bound, offset, ids):
     return item("failed", key, unit, bound, first=location(h["t"], index[0], key, offset, rotor))
 
 
+def residual_valid(values):
+    return (values >= 0) & (values <= 1e-10)
+
+
 def diagnostics(h, offset, ids, dt, limit, wet):
     def rule(key, mask, unit, bound):
         return check(h, key, mask, unit, bound, offset, ids)
@@ -49,7 +53,7 @@ def diagnostics(h, offset, ids, dt, limit, wet):
         "clock": rule("t", lambda t: t != (offset + np.arange(len(t))) * dt, "s", "integer clock"),
         "bus": rule("bus_converged", np.logical_not, "1", "true"),
         "bus_residual": rule("bus_residual_V", lambda x: abs(x) >= 1e-8, "V", "abs < 1e-8"),
-        "body": rule("solve_residual", lambda x: abs(x) > 1e-10, "1", "abs <= 1e-10"),
+        "body": rule("solve_residual", lambda x: ~residual_valid(x), "1", "[0,1e-10]"),
         "attitude": rule("quaternion_wxyz", lambda q: abs(np.linalg.norm(q, axis=1)-1) > 1e-9,
                          "1", "unit norm within 1e-9"),
     }
@@ -91,7 +95,7 @@ def geometry(h, ids, dry):
     return result
 
 
-def mission(h, scenario, report, height, offset, reason):
+def mission(h, scenario, report, height, offset, reason, local):
     if reason:
         return item("not_evaluable", "scenario task", reason=reason)
     hover = scenario["crossing"] == "hover"
@@ -103,7 +107,20 @@ def mission(h, scenario, report, height, offset, reason):
                             "whole hover" if hover else "terminal", limit_exclusive=height,
                             error=float(error.max() if hover else error[-1]),
                             first=location(t, bad[0], "height", offset) if len(bad) else None)}
-    for key in ("horizontal_tracking", "horizontal_drift", "no_unintended_crossing",
+    if hover and scenario.get("near_water_model", "off") != "off":
+        if local["status"] == "unknown" or "disk_min_clearance_m" not in h:
+            return item("not_evaluable", "scenario task", reason="missing_contact_evidence", checks=parts)
+        contact = check(h, "disk_min_clearance_m", lambda x: x <= 0, "m", "> 0", offset, local["rotor_ids"])
+        if local["events"]:
+            event = local["events"][0]
+            index = int(np.searchsorted(t, event["time_s"]))
+            first = contact["first_anomaly"]
+            if not first or event["time_s"] < first["time_s"]:
+                contact.update(status="failed", basis="height_local_m sign change",
+                               first_anomaly=dict(step=index+offset, time_s=event["time_s"],
+                                                  channel="height_local_m", rotor=event["rotor_id"]))
+        parts["no_unintended_crossing"] = contact
+    for key in ("horizontal_tracking", "horizontal_drift",
                 "background_crossing", "local_crossing", "final_horizontal_error", "stable_final_second"):
         if key not in checks:
             continue
@@ -111,8 +128,12 @@ def mission(h, scenario, report, height, offset, reason):
         if key == "horizontal_drift":
             p = h["position_world_m"][:, :2]
             index = int(np.argmax(np.linalg.norm(p-p[0], axis=1) > .001))
+        first = None if checks[key] else location(t, index, key, offset)
+        if key == "stable_final_second":
+            first = report["metrics"].get("stability_first_anomaly")
         parts[key] = item("passed" if checks[key] else "failed", report["rules_version"]+"."+key,
-                          scope="decision sample", first=None if checks[key] else location(t,index,key,offset))
+                          scope="final second" if key == "stable_final_second" else "decision sample",
+                          first=first)
     if report.get("stability") == "insufficient_window":
         return item("not_evaluable", "scenario task", reason="insufficient_window",
                     checks={k:v for k,v in parts.items() if k != "stable_final_second"})
@@ -196,7 +217,7 @@ def evaluate(h, meta, report, height, unavailable=None):
     for key in ("static_table", "drive_source", "exit_curve_source", "near_water_source"):
         src = cfg.get(key) or {}
         sources[key] = item("recorded" if src else "unknown", "resolved_config."+key,
-                            reason=None if src else "missing_source", kind=src.get("source_kind"),
+                            reason=None if src else "missing_source", kind=src.get("source_kind"), active=src.get("active"),
                             sha256=src.get("sha256"))
     sources["static_table"].update(grid_rpm=table.get("grid_rpm"), unit="rpm")
     for name in ("same_propeller", "whole_vehicle"):
@@ -206,8 +227,9 @@ def evaluate(h, meta, report, height, unavailable=None):
         sources[key] = item("not_assessed" if key != "L5" else "unknown", label,
                             reason="single_run_only" if key != "L5" else "no_holdout_evidence")
     level = meta.get("recording_level", scenario.get("recording", {}).get("level", "full"))
+    surfaces = geometry(h, ids, dry)
     return dict(native_history=history_support(level), version=VERSION, passed_semantics="scenario_composite", integrity=integrity,
                 numerical=numerical, physics=physics, domains=domains, sources=sources,
                 convergence=item("not_assessed", "paired refinement", reason="no_refinement_pair"),
-                geometry=geometry(h, ids, dry), control=control,
-                mission=mission(h,scenario,report,height,offset,reason))
+                geometry=surfaces, control=control,
+                mission=mission(h, scenario, report, height, offset, reason, surfaces["local"]))

@@ -101,3 +101,29 @@ class AssessmentTests(unittest.TestCase):
             e = assess(h, a.config)["evaluation"]
             self.assertEqual(e["geometry"]["local"]["status"], "unknown")
             self.assertEqual(e["geometry"]["background"]["status"], "no_event")
+
+    def test_near_hover_without_optional_domain_flag(self):
+        _, a = self.run_case("near_water_hover")
+        h = dict(a.history)
+        del h["near_outside"]
+        x = h["height_local_m"].copy()
+        x[2, 1] = -x[2, 1]
+        h["height_local_m"] = x
+        mission = assess(h, a.config)["evaluation"]["mission"]
+        self.assertEqual(mission["status"], "failed")
+        self.assertEqual(mission["first_anomaly"]["rotor"], "M2")
+        self.assertLessEqual(mission["first_anomaly"]["step"], 2)
+        del h["disk_min_clearance_m"]
+        self.assertEqual(assess(h, a.config)["evaluation"]["mission"]["status"], "not_evaluable")
+
+    def test_negative_residual_and_missing_domains(self):
+        from amphisim.simulation.batch import summarize
+        _, a = self.run_case()
+        h = dict(a.history)
+        r = h["solve_residual"].copy()
+        r[3] = -1e-12
+        e = assess(dict(h, solve_residual=r), a.config)["evaluation"]
+        self.assertEqual(e["numerical"]["status"], "failed")
+        e = assess({}, dict(a.config, status="cancelled"))["evaluation"]
+        self.assertEqual(summarize([dict(outcome="incomplete", evaluation=e)])["evaluation_counts"]["domains"],
+                         {"unknown":1})
