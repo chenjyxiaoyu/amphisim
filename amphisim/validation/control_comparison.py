@@ -2,6 +2,7 @@
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+import csv
 from dataclasses import asdict
 from itertools import product
 import json
@@ -220,6 +221,40 @@ def _run_pair(job):
     return [_run(case, start, model) for case, model in zip(cases, models, strict=True)]
 
 
+def export_tables(output, historical, research):
+    """Summarize the two distinct populations without suppressing failed trials."""
+    common = ("id", "scenario", "status", "samples", "solver_healthy", "mission")
+    for group, rows, fields in (
+        ("historical", historical, (*common, "c01_matched", "historical_mission")),
+        ("research", research, (*common, "contact", "algorithm", "outside_domains", "unknown_domains",
+                                "local_crossings", "peak_tilt_deg", "control_compute_s")),
+    ):
+        with (output / f"{group}.csv").open("w", newline="", encoding="utf-8") as stream:
+            table = csv.DictWriter(stream, fieldnames=fields)
+            table.writeheader()
+            for row in rows:
+                assessment = row.get("assessment", {})
+                values = {name: row.get(name) for name in common}
+                values["solver_healthy"] = assessment.get("solver_healthy")
+                if group == "historical":
+                    regression = row.get("regression", {})
+                    values.update(c01_matched=regression.get("matched"),
+                                  historical_mission=regression.get("historical_mission"))
+                else:
+                    domains = {key: domain["all_rotors"] for key, domain in assessment.get("domains", {}).items()}
+                    events = row.get("crossings", {}).get("local")
+                    phases = row.get("performance", {}).get("phase_ns", {})
+                    values.update(
+                        contact=row["contact"], algorithm=row["algorithm"],
+                        outside_domains=" | ".join(key for key, value in domains.items() if value.get("outside_s")),
+                        unknown_domains=" | ".join(key for key, value in domains.items() if value["status"] == "unknown"),
+                        local_crossings=None if events is None else sum(len(rotor["events"]) for rotor in events.values()),
+                        peak_tilt_deg=row.get("diagnostics", {}).get("peak_tilt_deg"),
+                        control_compute_s=phases["control_compute"] / 1e9 if "control_compute" in phases else None,
+                    )
+                table.writerow(values)
+
+
 def _historical_supplements(root, reference, output, seal):
     rows = []
     for entry in seal["trials"]:
@@ -275,6 +310,7 @@ def main():
                       "runs": [first["id"], second["id"]], "comparable": not differences and a["physical_initial"] is not None,
                       "identity_mismatches": differences})
     _historical_supplements(root, reference, output, seal)
+    export_tables(output, historical_rows, research_rows)
     _dump(output / "comparison.json", {"source_sha256": runtime_source_digest(), "historical": historical_rows, "research": research_rows, "pairs": pairs})
 
 
