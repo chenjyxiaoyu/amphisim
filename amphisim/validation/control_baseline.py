@@ -28,7 +28,8 @@ FIELDS = """
 t position_world_m velocity_world_mps quaternion_wxyz omega_body_radps
 reference_position_world_m reference_velocity_world_mps rpm T Q duty effective_duty
 bus I Ibat current_limited control_updated height_integral_m_s command_rpm
-target_thrust_N command_curve_weights observation_time_s recovery_active
+target_thrust_N command_curve_weights observation_time_s recovering priority_integrals_m_s requested_wrench allocated_wrench
+height_background_m height_local_m wet_detection regime weight_target weight_used
 rotor_position_world_m force_world_N torque_body_Nm
 """.split()
 WAVE = "spectrum_coupled_exit"
@@ -38,23 +39,24 @@ EXTRAS = {
         "control_mode": "load_aware", "observation_mode": "limited",
         "limited_sensor": {"delay_s": .002, "period_s": .002, "seed": 73},
         "timing": {"duration_s": .05},
+        "reference": {"reference_start_s": .03, "reference_duration_s": .02, "target_z_m": -.3999},
     }),
     "restricted-pid": ("still_exit", {"observation_mode": "limited",
                                      "limited_sensor": {"noise_std": 1e-5, "seed": 73}}),
 }
 
 
-def ready(value):
+def json_value(value):
     if is_dataclass(value):
-        return ready(asdict(value))
+        return json_value(asdict(value))
     if isinstance(value, np.ndarray):
-        return ready(value.tolist())
+        return json_value(value.tolist())
     if isinstance(value, np.generic):
-        return ready(value.item())
+        return json_value(value.item())
     if isinstance(value, dict):
-        return {k: ready(v) for k, v in value.items()}
+        return {k: json_value(v) for k, v in value.items()}
     if isinstance(value, (tuple, list)):
-        return [ready(v) for v in value]
+        return [json_value(v) for v in value]
     if isinstance(value, float) and not np.isfinite(value):
         return None
     return value
@@ -62,18 +64,18 @@ def ready(value):
 
 def write(path, data):
     with path.open("x", encoding="utf-8") as stream:
-        json.dump(ready(data), stream, indent=2, ensure_ascii=False, allow_nan=False)
+        json.dump(json_value(data), stream, indent=2, ensure_ascii=False, allow_nan=False)
         stream.write("\n")
 
 
-class Calls:
+class ControlTrace:
     """Observe arguments at the legacy control calls and return the original results."""
 
     def __init__(self, model):
         self.model = model
         self.frames = []
         self.inputs = {}
-        self.initial = self.start = self.first = None
+        self.initial = self.first_sample = self.first_command = self.before_command = None
 
     def pid(self, obs, ref, integral, period, **kwargs):
         command, next_integral = self.model.pid(obs, ref, integral, period, **kwargs)
@@ -96,21 +98,22 @@ class Calls:
     def sample(self, view):
         if self.initial is None:
             self.initial = checkpoint_snapshot(Checkpoint(self.model.model_digest, view.current))
-        if self.start is None:
-            self.start = {"step": view.current.step, "duty": view.current.duty,
+        if self.first_sample is None:
+            self.first_sample = {"step": view.current.step, "duty": view.current.duty,
                           "effective_duty": view.electrical.bus.effective_duty,
                           "observation_time_s": None if view.observation is None else view.observed_time_s}
         if not view.control_updated:
             return
-        if self.first is None:
-            self.first = {"step": view.current.step, "time_s": view.t_s, "duty": view.duty,
+        if self.first_command is None:
+            self.before_command = checkpoint_snapshot(Checkpoint(self.model.model_digest, view.current))
+            self.first_command = {"step": view.current.step, "time_s": view.t_s, "duty": view.duty,
                           "effective_duty": view.electrical.bus.effective_duty}
         count = len(self.frames)
         if count >= 20:
             return
         demand = self.inputs.get("demand")
         command = view.control_command
-        self.frames.append(ready({
+        self.frames.append(json_value({
             "step": view.current.step, "t_s": view.t_s, "stamp_s": view.observed_time_s,
             "observation": view.observation, "reference": view.reference,
             "wet_switch": view.observed_wet_switch, "previous_duty": view.current.duty,
@@ -139,7 +142,7 @@ def capture(item, root, output):
     name, scenario, overrides = item
     started = perf_counter()
     model = build(root, scenario, overrides)
-    calls = Calls(model)
+    calls = ControlTrace(model)
     result = simulate(calls.bind(), on_sample=calls.sample)
     seconds = perf_counter() - started
     folder = output / name
@@ -148,6 +151,7 @@ def capture(item, root, output):
     np.savez_compressed(folder / "history.npz", **{k: v for k, v in arrays.items()
                                                  if k in FIELDS or "clearance" in k})
     write(folder / "initial_state.json", calls.initial)
+    write(folder / "before_first_command.json", calls.before_command)
     write(folder / "control_frames.json", calls.frames)
     report = result.report
     metadata = {
@@ -156,7 +160,9 @@ def capture(item, root, output):
         "manifest": result.manifest, "trim": result.trim, "status": result.status,
         "samples": len(arrays.get("t", [])), "last_valid_step": result.last_valid_step,
         "failure": report.failure, "acceptance": report.acceptance,
-        "startup": calls.start, "first_new_command": calls.first,
+        "first_sample": calls.first_sample,
+        "trim_duty": None if calls.initial is None else calls.initial["state"]["duty"],
+        "project_imports": sorted(relative_imports(root)), "first_new_command": calls.first_command,
         "performance": {"wall_s_before_archive": seconds, "peak_rss_bytes": report.peak_rss_bytes,
                         "phases_ns": dict(report.phase_ns)},
     }
@@ -166,6 +172,15 @@ def capture(item, root, output):
             "mission": (report.acceptance or {}).get("passed"),
             "archive_bytes": sum(path.stat().st_size for path in folder.iterdir()),
             "sha256": {path.name: digest(path) for path in sorted(folder.iterdir())}}
+
+
+def relative_imports(root):
+    for module in tuple(sys.modules.values()):
+        filename = getattr(module, "__file__", None)
+        if filename:
+            path = Path(filename).resolve()
+            if path.is_relative_to(root / "amphisim"):
+                yield path.relative_to(root).as_posix()
 
 
 def digest(path):
@@ -208,7 +223,7 @@ def replay_frame(model, frame):
             kwargs.update(inverse=lambda thrust: table.inverse(thrust, wet),
                           max_thrust_N=table.thrust_limit(wet))
         command, integral = model.pid(observation, reference, frame["pid_integral_before"], period, **kwargs)
-        return ready(dict(command=command, next_integral=integral))
+        return json_value(dict(command=command, next_integral=integral))
     diagnostics = {}
     if model.load_estimator is not None:
         weights, state, evidence = model.load_estimator.update(
@@ -219,7 +234,7 @@ def replay_frame(model, frame):
     state["xy_integral"] = tuple(state["xy_integral"])
     demand = model.priority(observation, reference, PriorityState(**state), period, **kwargs)
     command = model.priority_command.compute(demand, observation.shaft_speed_radps, weights)
-    return ready(dict(command=command, demand=demand, control_weights=weights,
+    return json_value(dict(command=command, demand=demand, control_weights=weights,
                       priority_after=demand.feedback(float(command.thrust_N.sum())), **diagnostics))
 
 
@@ -270,6 +285,9 @@ def provenance(root):
         inventory[relative] = {"sha256": digest(file), "tracked": relative in tracked}
     return {"head": git(root, "rev-parse", "HEAD").strip(),
             "status": git(root, "status", "--short"),
+            "physics_head": git(root, "log", "-1", "--format=%H", "--", "amphisim/simulation", "amphisim/control").strip(),
+            "tracked_diff_sha256": sha256(git(root, "diff", "--binary", "HEAD").encode()).hexdigest(),
+            "tracked_changes": git(root, "diff", "--name-status", "HEAD").splitlines(),
             "runtime_inventory": inventory, "collector_sha256": digest(Path(__file__)),
             "python": sys.version, "platform": platform.platform(),
             "packages": subprocess.check_output([sys.executable, "-m", "pip", "freeze"], text=True).splitlines()}
@@ -282,27 +300,52 @@ def compare_repeat(output, name, repeat):
             raise ValueError("history channels changed")
         for key in expected.files:
             a, b = expected[key], actual[key]
+            if key == "quaternion_wxyz":
+                for q in (a, b):
+                    pivot = np.argmax(np.abs(q), axis=1)
+                    q *= np.sign(q[np.arange(len(q)), pivot])[:, None]
             if a.dtype.kind in "fc":
                 np.testing.assert_allclose(a, b, atol=1e-12, rtol=1e-12, err_msg=key)
             else:
                 np.testing.assert_array_equal(a, b, err_msg=key)
-        return {"samples": len(expected["t"]), "fields": expected.files}
+        result = {"samples": len(expected["t"]), "fields": expected.files}
+    def read(trial, file):
+        return json.loads((output / trial / file).read_text())
+    a, b = (read(trial, "trial.json") for trial in (name, repeat))
+    for key in ("status", "failure", "acceptance", "trim", "first_new_command"):
+        if diff := first_difference(a[key], b[key], key):
+            raise ValueError(diff)
+    for filename in ("initial_state.json", "before_first_command.json", "control_frames.json"):
+        if diff := first_difference(read(name, filename), read(repeat, filename), filename):
+            raise ValueError(diff)
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--verify", action="store_true", help="check existing fingerprints and replay")
     parser.add_argument("--root", type=Path, default=Path.cwd())
     args = parser.parse_args()
     root = args.root.resolve()
     output = args.output.resolve()
+    if args.verify:
+        seal = json.loads((output / "baseline.json").read_text())
+        for row in seal["trials"]:
+            for name, expected in row["sha256"].items():
+                path = output / row["id"] / name
+                if digest(path) != expected:
+                    raise ValueError(f"checksum mismatch: {path}")
+        print(json.dumps(check(output, root, seal["trials"]), indent=2))
+        return
     origin = provenance(root)
     items = [(p.stem, p.stem, {}) for p in sorted((root / "configs/scenarios").glob("*.json"))]
     items.extend((name, *job) for name, job in EXTRAS.items())
     repeats = {"hover": ("hover", {}), "delayed-load-aware": EXTRAS["delayed-load-aware"]}
     items.extend((name + "-repeat", *job) for name, job in repeats.items())
     output.mkdir(parents=True)
+    write(output / "provenance.json", origin)
     with ProcessPoolExecutor(max_workers=args.workers, max_tasks_per_child=1) as pool:
         rows = list(pool.map(partial(capture, root=root, output=output), items))
     checks = check(output, root, rows)
