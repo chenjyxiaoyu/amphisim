@@ -8,7 +8,7 @@ from functools import partial
 from hashlib import sha256
 import json
 from pathlib import Path
-from math import cos, expm1, sin, tan
+from math import ceil, cos, expm1, sin, tan
 import re
 from types import MappingProxyType
 
@@ -24,7 +24,7 @@ from amphisim.control.command import AirCommand, AirCommandMap, PriorityCommandM
 from amphisim.control.attitude_priority import AttitudePriority
 from amphisim.control.controller import AirPID
 from amphisim.control.registry import BoundController, research_registration
-from amphisim.nominal import bind_load_estimator, build_nominal, freeze_nominal, policy_arguments
+from amphisim.nominal import bind_control_snapshot, bind_load_estimator, freeze_nominal, policy_tuning
 from amphisim.control.load_aware import RotorLoadEstimator
 from amphisim.control.clocks import ClockSensor
 from amphisim.control.observations import LimitedSensor, Observation, sample_ideal
@@ -329,17 +329,28 @@ def prepare_control(config: ResolvedConfig, resources: str | Path) -> BoundContr
     if scenario["observation_mode"] != "limited":
         raise ValueError("research_v1 requires limited observations")
     params = scenario.get("controller_params", {})
-    registration = research_registration(scenario["control_mode"], scenario.get("controller_version"), params)
+    mode = scenario["control_mode"]
+    version = scenario.get("controller_version")
+    registration = research_registration(mode, version, params)
     if snapshot["effective_models"]["static_map"] not in {"tabulated", "bemt_residual_v1"}:
         raise ValueError("research controller requires a reversible static table")
     timing = scenario["timing"]
-    FixedClock.from_periods(timing["dt_s"], timing["duration_s"], timing["dt_s"],
-                            timing.get("control_period_s"))
+    dt = timing["dt_s"]
+    FixedClock.from_periods(dt, timing["duration_s"], dt, timing.get("control_period_s"))
+    tuning = policy_tuning(snapshot)
+    sensor_options = dict(scenario.get("limited_sensor", {}))
+    deadline = registration.shaft_deadline_s if tuning["wet_policy"] else None
+    if deadline is not None:
+        sensor_options.setdefault("max_age_s", deadline)
+    sensor = LimitedSensor(**sensor_options).settings(dt)
+    if deadline is not None:
+        age_bound = dt * (ceil(sensor["delay_s"] / dt - 1e-12)
+                          + ceil(sensor["period_s"] / dt - 1e-12) - 1)
+        if max(sensor["max_age_s"], age_bound) > deadline + 1e-12:
+            raise ValueError(f"limited_sensor timing exceeds {mode} shaft validity deadline {deadline:g} s")
     propeller_map, _ = _load_nominal_map(config, snapshot)
     nominal = freeze_nominal(snapshot, propeller_map)
-    algorithm = registration.factory(**policy_arguments(
-        scenario["control_mode"], build_nominal(nominal.export()), snapshot))
-    return BoundController(scenario["control_mode"], nominal, registration, algorithm)
+    return bind_control_snapshot(mode, nominal, tuning, parameters=params, version=version)
 
 
 def prepare(

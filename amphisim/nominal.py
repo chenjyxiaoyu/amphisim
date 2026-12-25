@@ -1,17 +1,26 @@
 """Freeze the controller's nominal resources at assembly time."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
+from math import expm1
 import json
+from types import MappingProxyType
 
 import numpy as np
 
+from amphisim.control.allocation import PriorityAllocation, x_pid_mixer
+from amphisim.control.attitude_priority import AttitudePriority
+from amphisim.control.command import AirCommandMap, PriorityCommandMap
+from amphisim.control.controller import AirPID
+from amphisim.control.load_aware import RotorLoadEstimator
+from amphisim.control.registry import BoundController, research_registration
+from amphisim.core.types import constant_array
 from amphisim.hydrodynamics.buoyancy import immerse
-from amphisim.motor import BatteryParams, MotorParams, SharedBus
+from amphisim.motor import BatteryParams, MotorParams, SharedBus, solve_shared_bus
 from amphisim.propeller.disk import DiskGrid
 from amphisim.propeller.model import PropellerMap, PropellerParams
 from amphisim.propeller.static_map import StaticTable
-from amphisim.vehicle.definition import Geometry, ShaftLayout
+from amphisim.vehicle.definition import DryBody, Geometry, ShaftLayout
 from amphisim.vehicle.geometry import DisplacementGeometry, kinematics
 
 
@@ -137,11 +146,6 @@ def build_nominal(data: dict) -> NominalServices:
 
 def bind_load_estimator(propeller, bus, geometry, disk, uncertainty):
     """Bind the same numerical estimator using nominal-only values."""
-    from dataclasses import replace
-
-    from amphisim.control.load_aware import RotorLoadEstimator
-    from amphisim.motor import solve_shared_bus
-
     def drive_solver(supply):
         def solve_drive(duty, speed):
             solved = solve_shared_bus(duty, speed, supply)
@@ -165,68 +169,106 @@ def bind_load_estimator(propeller, bus, geometry, disk, uncertainty):
                               water_uncertainty_m=uncertainty)
 
 
-def policy_arguments(mode, nominal, resolved):
-    """Project nominal services into per-algorithm callables at startup."""
-    from math import expm1
+def policy_tuning(resolved):
+    """Export only algorithm tuning and control-side operating assumptions."""
+    scenario = resolved["scenario"]
+    return {
+        "version": 1,
+        "hover": scenario["crossing"] == "hover",
+        "wet_policy": scenario["crossing"] != "hover" or scenario["near_water_model"] != "off",
+        "horizontal_position_hold": scenario["horizontal_position_hold"],
+        "height": {name: scenario["control"][name] for name in
+                   ("kp_per_s2", "kd_per_s", "ki_per_s3", "integral_limit_m_s")},
+        "position": scenario["position_control"],
+        "attitude": resolved["controller"],
+    }
 
-    from amphisim.control.allocation import PriorityAllocation, x_pid_mixer
-    from amphisim.control.attitude_priority import AttitudePriority
-    from amphisim.control.command import AirCommandMap, PriorityCommandMap
-    from amphisim.control.controller import AirPID
-    from amphisim.core.types import constant_array
-    from amphisim.vehicle.definition import DryBody
 
-    if mode == "hold_example":
-        return {}
-    prop = nominal.propeller
-    bus = nominal.powertrain
-    table = prop.table
-    scenario, attitude = resolved["scenario"], resolved["controller"]
-    hover = scenario["crossing"] == "hover"
-    wet = not hover or scenario["near_water_model"] != "off"
-    mass = resolved["vehicle"]["mass_properties"]
+@dataclass(frozen=True, slots=True)
+class PolicySetup:
+    nominal: NominalServices
+    dry: DryBody
+    hover: bool
+    wet_policy: bool
+    hold: bool
+    vertical: tuple
+    integral_limit: float
+    wet_alpha: float
+    xy: MappingProxyType
+    attitude: MappingProxyType
+
+    def _electrical(self):
+        prop = self.nominal.propeller
+        bus = self.nominal.powertrain
+
+        def inverse(thrust):
+            result = prop.rpm_for_thrust(thrust, "air", strict=True)
+            return result.rpm, result.Q_Nm
+
+        return AirCommandMap(
+            inverse, float(prop.table.thrust_N[0, -1]), bus.ke_kt, bus.winding_resistance_ohm,
+            bus.no_load_current_A, bus.current_limit_A, bus.esc_gain,
+            bus.battery.open_circuit_voltage_V, bus.battery.battery_resistance_ohm,
+            loaded_feedforward=self.hover,
+        )
+
+    def pid_arguments(self):
+        nominal, dry, attitude, xy = self.nominal, self.dry, self.attitude, self.xy
+        law = AirPID(
+            dry.mass_kg, dry.gravity_mps2, dry.inertia_B, self.vertical, self.integral_limit,
+            constant_array(attitude["attitude_kp"]), constant_array(attitude["attitude_kd"]),
+            (xy["kp_per_s2"], xy["kd_per_s"]) if self.hold else None,
+            xy["tilt_limit_rad"], x_pid_mixer(nominal.geometry, nominal.shafts), self._electrical(),
+        )
+        table = nominal.propeller.table
+        return dict(law=law, wet_alpha=self.wet_alpha,
+                    hydrostatics=nominal.hydrostatics if self.wet_policy else None,
+                    inverse=table.inverse if self.wet_policy else None,
+                    maximum=table.thrust_limit if self.wet_policy else None)
+
+    def load_aware_arguments(self):
+        nominal, dry, attitude = self.nominal, self.dry, self.attitude
+        law = AttitudePriority(
+            dry.mass_kg, dry.gravity_mps2, dry.inertia_B, self.vertical, self.integral_limit,
+            tuple(attitude["priority_xy_pid"]), attitude["priority_xy_integral_limit_m_s"],
+            attitude["priority_tilt_rad"], tuple(attitude["priority_attitude_kp"]),
+            tuple(attitude["priority_attitude_kd"]), attitude["recovery_enter_rad"],
+            attitude["recovery_exit_rad"], attitude["recovery_exit_rate_radps"],
+            attitude["engage_s"], self.hold,
+        )
+        table = nominal.propeller.table
+        command_map = PriorityCommandMap(
+            table.rpm_grid, table.thrust_N, table.torque_Nm, self._electrical(),
+            PriorityAllocation.from_geometry(nominal.geometry, nominal.shafts),
+            attitude["speed_feedback"], self.hover, table.coordinate, table.speed,
+        )
+        estimator = None if not self.wet_policy else bind_load_estimator(
+            nominal.propeller, nominal.powertrain, nominal.geometry, nominal.disk, nominal.water_uncertainty_m,
+        )
+        return dict(law=law, command_map=command_map, estimator=estimator,
+                    hydrostatics=nominal.hydrostatics if self.wet_policy else None)
+
+
+def bind_control_snapshot(mode, snapshot, tuning, *, parameters=None, version=None):
+    """Construct a controller from its nominal resources and explicit tuning only."""
+    params = {} if parameters is None else parameters
+    registration = research_registration(mode, version, params)
+    if tuning["version"] != 1:
+        raise ValueError("unsupported controller tuning version")
+    settings_json = json.dumps(tuning, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    parameters_json = json.dumps(params, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    data = snapshot.export()
+    nominal = build_nominal(data)
+    mass = data["mass_properties"]
     dry = DryBody(mass["dry_mass_kg"], mass["inertia_com_kg_m2"], nominal.gravity_mps2,
                   float(np.max(np.linalg.norm(nominal.geometry.hub_arm_B, axis=1))))
-    gains = scenario["control"]
-    vertical = (gains["kp_per_s2"], gains["kd_per_s"], gains["ki_per_s3"])
-    hold = scenario["horizontal_position_hold"]
-
-    def inverse(thrust):
-        result = prop.rpm_for_thrust(thrust, "air", strict=True)
-        return result.rpm, result.Q_Nm
-
-    electrical = AirCommandMap(
-        inverse, float(table.thrust_N[0, -1]), bus.ke_kt, bus.winding_resistance_ohm,
-        bus.no_load_current_A, bus.current_limit_A, bus.esc_gain,
-        bus.battery.open_circuit_voltage_V, bus.battery.battery_resistance_ohm,
-        loaded_feedforward=hover,
+    gains = tuning["height"]
+    setup = PolicySetup(
+        nominal, dry, tuning["hover"], tuning["wet_policy"], tuning["horizontal_position_hold"],
+        (gains["kp_per_s2"], gains["kd_per_s"], gains["ki_per_s3"]), gains["integral_limit_m_s"],
+        -expm1(-data["dt_s"] / data["wet_detection_tau_s"]), MappingProxyType(dict(tuning["position"])),
+        MappingProxyType({key: tuple(value) if isinstance(value, (tuple, list)) else value
+                          for key, value in tuning["attitude"].items()}),
     )
-    hydro = nominal.hydrostatics if wet else None
-    if mode == "pid":
-        xy = scenario["position_control"]
-        law = AirPID(
-            dry.mass_kg, dry.gravity_mps2, dry.inertia_B, vertical, gains["integral_limit_m_s"],
-            constant_array(attitude["attitude_kp"]), constant_array(attitude["attitude_kd"]),
-            (xy["kp_per_s2"], xy["kd_per_s"]) if hold else None,
-            xy["tilt_limit_rad"], x_pid_mixer(nominal.geometry, nominal.shafts), electrical,
-        )
-        return dict(law=law, wet_alpha=-expm1(-scenario["timing"]["dt_s"] / gains["wet_detection_tau_s"]),
-                    hydrostatics=hydro, inverse=table.inverse if wet else None,
-                    maximum=table.thrust_limit if wet else None)
-    law = AttitudePriority(
-        dry.mass_kg, dry.gravity_mps2, dry.inertia_B, vertical, gains["integral_limit_m_s"],
-        tuple(attitude["priority_xy_pid"]), attitude["priority_xy_integral_limit_m_s"],
-        attitude["priority_tilt_rad"], tuple(attitude["priority_attitude_kp"]),
-        tuple(attitude["priority_attitude_kd"]), attitude["recovery_enter_rad"],
-        attitude["recovery_exit_rad"], attitude["recovery_exit_rate_radps"],
-        attitude["engage_s"], hold,
-    )
-    command_map = PriorityCommandMap(
-        table.rpm_grid, table.thrust_N, table.torque_Nm, electrical,
-        PriorityAllocation.from_geometry(nominal.geometry, nominal.shafts),
-        attitude["speed_feedback"], hover, table.coordinate, table.speed,
-    )
-    estimator = None if not wet else bind_load_estimator(
-        prop, bus, nominal.geometry, nominal.disk, nominal.water_uncertainty_m,
-    )
-    return dict(law=law, command_map=command_map, estimator=estimator, hydrostatics=hydro)
+    algorithm = registration.factory(setup, json.loads(parameters_json))
+    return BoundController(mode, snapshot, registration, algorithm, settings_json, parameters_json)

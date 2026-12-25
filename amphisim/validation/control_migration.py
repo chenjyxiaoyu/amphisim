@@ -1,6 +1,7 @@
 """Compare migrated controllers with frozen C01 and streaming legacy samples."""
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -34,13 +35,17 @@ def _comparison(step, time_s, expected, actual, rotor_ids):
         return None
     field = diff["field"]
     match = re.match(
-        r"(?:command\.(?!requested_wrench|achieved_wrench)[a-zA-Z_]+|control_weights|previous_duty)\[(\d)\]",
-        field,
+        r"(?:command\.(?!requested_wrench|achieved_wrench|candidate_bus_V|allocation_stage|yaw_degenerate)[a-zA-Z_]+"
+        r"|control_weights|previous_duty|duty|diagnostics\.(?:target_thrust_N|target_speed_radps|limited|load_weights)"
+        r"|(?:estimator_before|estimator_after|next_state\.estimate)\.(?:speed|weights)"
+        r"|next_state\.detection)\[([0-3])\]", field,
     )
-    if match:
-        diff["rotor_id"] = rotor_ids[int(match[1])]
-    else:
-        diff["rotor_id"] = None
+    if match is None:
+        match = re.match(r"load_evidence(?:\[[0-356]\]|\[4\]\[[01]\])\[([0-3])\]", field)
+    if match is None:
+        match = re.match(r"(?:estimator_before|estimator_after|next_state\.estimate)"
+                         r"\.commands\[\d+\]\[1\]\[([0-3])\]", field)
+    diff["rotor_id"] = rotor_ids[int(match[1])] if match else None
     return {"step": step, "t_s": time_s, **diff}
 
 
@@ -67,13 +72,18 @@ class Sequence:
         reference = Reference(**row["reference"])
         actual = {"previous_duty": self.duty}
         if self.legacy is not None:
-            wet = np.asarray(row["control_weights"])[:, 0]
-            command, integral = self.legacy.evaluate(
-                observation, reference, self.state.integral, self.period, filtered_switch=wet,
+            sensor_value = row.get("legacy_pid_filtered_switch")
+            if sensor_value is None:
+                # C01 stores the classified ideal PID input only.
+                sensor_value = np.asarray(row["control_weights"])[:, 0]
+            result = self.legacy.evaluate(
+                observation, reference, self.state.integral, self.period, filtered_switch=sensor_value,
                 **({"buoyancy_N": 0., "added_mass_kg": 0.} | row["hydro"]),
             )
-            actual.update(pid_integral_before=self.state.integral, command=command, next_integral=integral)
-            self.state = replace(self.state, integral=integral)
+            command = result.command
+            actual.update(pid_integral_before=self.state.integral, command=command,
+                          next_integral=result.next_state.integral, control_weights=result.weights)
+            self.state = result.next_state
         else:
             switches = tuple(row["wet_switch"])
             if self.previous_switch is not None:
@@ -138,28 +148,34 @@ def _bind(root, scenario, overrides, legacy_snapshot):
 def compare_frozen(root, archive):
     manifest = json.loads((archive / "baseline.json").read_text())
     reports = {}
-    for directory in sorted(archive.glob("*/trial.json")):
-        folder = directory.parent
-        metadata = json.loads(directory.read_text())
-        rows = json.loads((folder / "control_frames.json").read_text())
-        if not rows:
-            continue
-        recorded = next(item for item in manifest["trials"] if item["id"] == metadata["id"])
+    trials = manifest["trials"]
+    if not trials:
+        raise ValueError("C01 manifest does not declare frozen trials")
+    for recorded in trials:
+        folder = archive / recorded["id"]
         for filename in ("trial.json", "control_frames.json"):
             if digest(folder / filename) != recorded["sha256"][filename]:
                 raise ValueError(f"frozen C01 hash does not match: {folder / filename}")
+        metadata = json.loads((folder / "trial.json").read_text())
+        rows = json.loads((folder / "control_frames.json").read_text())
+        if not rows:
+            raise ValueError(f"no frozen control frames in {folder}")
         model, ideal = _bind(root, metadata["scenario"], metadata["overrides"], metadata["manifest"])
         period = metadata["manifest"]["control_clock"]["period_s"]
         sequence = Sequence(model, ideal, period, metadata["trim_duty"])
         for row in rows:
             sequence.compare(row)
         reports[metadata["id"]] = sequence.report()
+    required = {"hover", "still_entry", "still_exit", "attitude_priority_inclined_exit",
+                "attitude_priority_inverted", "spectrum-seed17", "restricted-pid", "delayed-load-aware"}
+    if required - reports.keys():
+        raise ValueError(f"missing C01 control trials: {sorted(required - reports.keys())}")
     return reports
 
 
-def compare_live(root, scenario, overrides, *, passthrough=False):
+def compare_live(root, scenario, overrides, *, passthrough=False, plant_trial=None):
     config = ScenarioResolver(root).resolve(scenario, overrides=overrides)
-    legacy = prepare(config, root)
+    legacy = prepare(config, root, plant_trial=plant_trial)
     model, ideal = _bind(root, scenario, overrides, config.snapshot())
     if passthrough:
         model = replace(model, algorithm=replace(model.algorithm, law=PassthroughLaw(model.algorithm.law)))
@@ -179,13 +195,34 @@ def compare_live(root, scenario, overrides, *, passthrough=False):
                 runs.append((switches, 1))
         trace.sample(view)
         if trace.frames:
-            sequence.compare(trace.frames.pop(), tuple(runs))
+            row = trace.frames.pop()
+            if ideal and view.wet_diagnostics is not None:
+                row["legacy_pid_filtered_switch"] = view.wet_diagnostics.detection
+            sequence.compare(row, tuple(runs))
             runs.clear()
 
     result = simulate(trace.bind(), on_sample=sample)
     if result.status != "complete":
         raise ValueError(f"{scenario} legacy trace failed: {result.report.failure}")
-    return sequence.report()
+    report = sequence.report()
+    if plant_trial is not None:
+        report["propulsion_sides"] = {
+            side: {key: values[key] for key in ("battery", "table_sha256")}
+            for side, values in result.manifest["propulsion_sides"].items()
+            if side in ("controller", "plant")
+        }
+    return report
+
+
+def _live_case(root, name, scenario, overrides):
+    trial = None
+    if name == "perturbed-drive-and-contact":
+        trial = {"components": [
+            {"factor": "open_circuit_voltage_V", "multiplier": .9},
+            {"factor": "torque_water_Nm", "multiplier": 1.1},
+        ]}
+    return compare_live(root, scenario, overrides, passthrough=name == "inclined_passthrough",
+                        plant_trial=trial)
 
 
 def main():
@@ -193,6 +230,7 @@ def main():
     parser.add_argument("archive", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--root", type=Path, default=Path.cwd())
+    parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()
     reports = {"frozen": compare_frozen(args.root, args.archive), "live": {}}
     cases = {
@@ -201,15 +239,21 @@ def main():
         "inclined_passthrough": ("attitude_priority_inclined_exit", {}),
         "recovery": ("attitude_priority_inverted", {}),
         "spectrum-seed17": EXTRAS["spectrum-seed17"],
+        "perturbed-drive-and-contact": ("still_exit", EXTRAS["delayed-load-aware"][1] | {
+            "contact_model": "disk_shallow",
+        }),
         "restricted-pid-multirate": ("still_exit", {
             "observation_mode": "limited", "limited_sensor": {"period_s": .002, "delay_s": .001},
             "timing": {"control_period_s": .005},
         }),
     }
-    for name, (scenario, overrides) in cases.items():
-        report = compare_live(args.root, scenario, overrides, passthrough=name == "inclined_passthrough")
-        reports["live"][name] = report
-        print(name, report["frames"], report["first_difference"], flush=True)
+    with ProcessPoolExecutor(max_workers=args.workers) as pool:
+        jobs = {name: pool.submit(_live_case, args.root, name, scenario, overrides)
+                for name, (scenario, overrides) in cases.items()}
+        for name, job in jobs.items():
+            report = job.result()
+            reports["live"][name] = report
+            print(name, report["frames"], report["first_difference"], flush=True)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x") as stream:
         json.dump(reports, stream, indent=2, allow_nan=False)

@@ -11,6 +11,7 @@ import numpy as np
 from amphisim.configuration import ScenarioResolver
 from amphisim.core.control_port import ControlFrame, Stamp
 from amphisim.core.types import BodyState, Reference
+from amphisim.nominal import bind_control_snapshot
 from amphisim.simulation.build import prepare, prepare_control
 from amphisim.validation.control_migration import PassthroughLaw, _comparison
 
@@ -137,3 +138,32 @@ class PolicyTests(unittest.TestCase):
                 self.assertIsNone(_comparison(0, 0., expected, actual, a.nominal.rotor_ids))
                 measured = replace(frame, body=replace(frame.body, position_W=[0, 0, .04]))
                 self.assertFalse(np.array_equal(a.compute(measured, state).duty, expected.duty))
+
+    def test_nominal_reconstruction_and_invalid_state_rejection(self):
+        bound = prepare_control(settings("still_exit", "load_aware"), ROOT)
+        rebuilt = bind_control_snapshot(
+            bound.mode, bound.nominal, json.loads(json.dumps(bound.tuning_snapshot())),
+            parameters=bound.parameters_snapshot(), version=bound.registration.version,
+        )
+        f0 = frame_at(z=-.1, target=-.05)
+        state = bound.initial_state(f0.held_duty, 0.)
+        a, b = bound.compute(f0, state), rebuilt.compute(f0, state)
+        self.assertIsNone(_comparison(0, 0., a, b, bound.nominal.rotor_ids))
+        broken = bound.encode_state(a.next_state)
+        broken["state"]["estimate"]["commands"] = None
+        with self.assertRaisesRegex(ValueError, "controller state"):
+            bound.decode_state(broken)
+
+    def test_estimator_timing_incompatible_at_assembly(self):
+        for options in ({"period_s": .01}, {"delay_s": .009}, {"max_age_s": .01}):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, "shaft validity deadline"):
+                prepare_control(settings("still_exit", "load_aware", limited_sensor=options), ROOT)
+
+    def test_comparison_marks_rotor_for_shaft_evidence_and_restored_duty(self):
+        ids = ("M1", "M2", "M3", "M4")
+        diff = _comparison(2, .002, {"duty": [0., 0., 0., 0.]}, {"duty": [0., 0., .01, 0.]}, ids)
+        self.assertEqual((diff["step"], diff["t_s"], diff["field"], diff["rotor_id"], diff["actual"]),
+                         (2, .002, "duty[2]", "M3", .01))
+        expected = {"load_evidence": [None, None, None, None, [[0.] * 4, [0.] * 4]]}
+        actual = {"load_evidence": [None, None, None, None, [[0.] * 4, [0., .1, 0., 0.]]]}
+        self.assertEqual(_comparison(2, .002, expected, actual, ids)["rotor_id"], "M2")

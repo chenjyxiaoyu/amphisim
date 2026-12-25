@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from math import isfinite
+import json
 from types import MappingProxyType
 from typing import Callable, Protocol
 
@@ -22,7 +23,7 @@ class HoldExample:
         return 0
 
     def compute(self, frame, state):
-        return Decision(frame.held_duty, state + 1)
+        return Decision(frame.held_duty, counter(state) + 1)
 
 
 def empty_parameters(parameters):
@@ -45,15 +46,18 @@ class Registration:
     factory: Callable
     encode: Callable
     decode: Callable
+    shaft_deadline_s: float | None = None
 
 
 LEGACY_MODES = frozenset({"pid", "load_aware"})
 RESEARCH_CONTROLLERS = MappingProxyType({
-    "hold_example": Registration(1, 1, int, empty_parameters, HoldExample,
+    "hold_example": Registration(1, 1, int, empty_parameters, lambda setup, params: HoldExample(),
                                  counter, counter),
-    "pid": Registration(1, 1, PIDState, empty_parameters, PIDPolicy, encode_state, decode_pid),
-    "load_aware": Registration(1, 1, LoadAwareState, empty_parameters, LoadAwarePolicy,
-                               encode_state, decode_load_aware),
+    "pid": Registration(1, 1, PIDState, empty_parameters,
+                        lambda setup, params: PIDPolicy(**setup.pid_arguments()), encode_state, decode_pid),
+    "load_aware": Registration(1, 1, LoadAwareState, empty_parameters,
+                               lambda setup, params: LoadAwarePolicy(**setup.load_aware_arguments()),
+                               encode_state, decode_load_aware, .008),
 })
 
 
@@ -73,6 +77,14 @@ class BoundController:
     nominal: object
     registration: Registration
     algorithm: Controller
+    _tuning_json: str = "{}"
+    _parameters_json: str = "{}"
+
+    def tuning_snapshot(self) -> dict:
+        return json.loads(self._tuning_json)
+
+    def parameters_snapshot(self) -> dict:
+        return json.loads(self._parameters_json)
 
     def _validate_state_type(self, state):
         if type(state) is not self.registration.state_type:
@@ -109,6 +121,9 @@ class BoundController:
                                   ("state_version", self.registration.state_version))
         ):
             raise ValueError("incompatible controller state envelope")
-        state = self.registration.decode(payload["state"])
+        try:
+            state = self.registration.decode(payload["state"])
+        except (KeyError, TypeError, OverflowError) as error:
+            raise ValueError("malformed controller state") from error
         self._validate_state_type(state)
         return state
