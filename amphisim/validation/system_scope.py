@@ -6,8 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from amphisim.configuration import ScenarioResolver
-from amphisim.simulation.build import prepare
+from amphisim.simulation.build import prepare_scenario
 from amphisim.simulation.checkpoint import Checkpoint, checkpoint_snapshot
 from amphisim.simulation.initialize import initialize
 from amphisim.simulation.run import simulate
@@ -20,6 +19,7 @@ OUT = ROOT/'system-v1'
 SOURCE = ROOT/'platform-v2'
 TILT = 'attitude_priority_inclined_exit'
 HUB, DISK = 'hub_curve', 'disk_shallow'
+NOMINAL_GAIN, TEST_GAIN = .7, .35
 PAIRS = [('V','G'), ('J','Q'), ('D','A'), ('N','F'), ('W','S')]
 FACTORS = dict(V=('open_circuit_voltage_V',.9), G=('esc_gain',.9),
                J=('shaft_inertia_kg_m2',1.3), Q=('torque_water_Nm',1.1))
@@ -49,9 +49,8 @@ def plan():
 def model(job):
     root = Path.cwd()
     if 'contact' in job:
-        config = ScenarioResolver(root).resolve(job['scene'],overrides=dict(
+        return prepare_scenario(root,job['scene'],{},dict(
             contact_model=job['contact'],recording=dict(level='full',plots=False)))
-        return prepare(config,root)
     arm = job['arm']
     requests = [dict(factor=FACTORS[x][0],multiplier=FACTORS[x][1]) for x in arm if x in FACTORS]
     patch = {k:v for x in arm for k,v in PATCH.get(x,{}).items()}
@@ -115,6 +114,6 @@ if __name__=='__main__':
     OUT.mkdir(exist_ok=True)
     jobs = plan()
     write(OUT/'system-plan.json',dict(jobs=jobs,factors=FACTORS,patch=PATCH,pairs=PAIRS,
-         diagnostic=.35,controls=['tilt','seed15','trim-','trim-V','trim-G','trim-VG','delay','trim-S']))
+         diagnostic=TEST_GAIN,controls=['tilt','seed15','trim-','trim-V','trim-G','trim-VG','delay','trim-S']))
     batch(jobs)
     supplement()

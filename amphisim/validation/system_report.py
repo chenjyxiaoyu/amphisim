@@ -6,7 +6,8 @@ from .controller_scope import report, LOCK
 from .paired_trials import write
 from .platform_checks import save, ROOT
 from .system_scope import OUT, SOURCE
-from .system_evidence import verify, read
+from .system_evidence import verify, read, checked_start
+from .shallow_inputs import source_identity
 from .system_replay import compare
 from .system_refinement import report as refinement
 
@@ -14,6 +15,45 @@ from .system_refinement import report as refinement
 def rows(name):
     with (OUT/name).open() as f:
         return list(csv.DictReader(f))
+
+
+def negative_controls(pairs):
+    from copy import deepcopy
+    case = read(OUT/'trim-VG/trial.json')
+    checked_start(case)
+    rejected = []
+    for key in ('phase','gain','plant','sensor','missing_failure'):
+        candidate = deepcopy(case)
+        if key=='phase':
+            candidate['config']['environment']['water_surface']['components']['phase_rad'][0] += .1
+        elif key=='gain':
+            candidate['config']['controller']['speed_feedback'] = .35
+        elif key=='plant':
+            candidate['job']['arm'] = 'G'
+        elif key=='sensor':
+            candidate['config']['scenario']['observation_mode'] = 'ideal'
+        try:
+            if key=='missing_failure':
+                failures = [r['name'] for r in pairs if r['mission']=='failed']
+                if not failures:
+                    raise RuntimeError('no failure available for deletion test')
+                check_pairs([r for r in pairs if r['name']!=failures[0]])
+            else:
+                checked_start(candidate)
+        except ValueError:
+            rejected.append(key)
+        else:
+            raise RuntimeError('invalid pair accepted: '+key)
+    write(OUT/'negative-controls.json',rejected)
+
+
+def check_pairs(pairs):
+    names = read(LOCK)['controls']
+    verify([k for n in names for k in (n,'feedback-'+n)],[r['name'] for r in pairs])
+    failures = read(OUT/'failures.json')
+    for row in pairs:
+        if row['mission']=='failed':
+            verify(failures[row['name']]['sha'],row['sha'])
 
 
 def publish():
@@ -26,7 +66,8 @@ def publish():
         old = {row['key']:row for row in csv.DictReader(f)}
     save(OUT/'prior-refinement.csv',[dict(name=k,**old[v]) for k,v in trace['matches'].items()])
     system = rows('system-coverage.csv')
-    standards = system[:32]
+    design = read(OUT/'system-plan.json')['jobs']
+    standards = [r for r in system if 'contact' in design.get(r['name'],{})]
     checks = rows('refinement.csv')
     upstream = read(SOURCE/'manifest.json')
     for path,digest in upstream['outputs'].items():
@@ -52,10 +93,12 @@ def publish():
 - 需要电压、电流、轴速阶跃及传感器时间戳区分反查误差、能力与延时。禁止将任务通过率作为环境精度。
 """)
     pairs = rows('controller-pairs.csv')
+    check_pairs(pairs)
+    negative_controls(pairs)
     stats = {r['name']:r for r in rows('tracking-diagnostics.csv') if r['window']=='last_second'}
     lines = ['# 控制器条件化适用范围','',
              '仅比较受限观测 load_aware 轴速反馈 0.7 与 0.35。PID 只在原场景回归。空恢复时间表示未证实恢复。',
-             '', '|试次|反馈|任务|末高度误差 mm|末秒平均分配缺口 N|积分触顶帧|实际限流帧|',
+             '', '|试次|反馈|任务|末高度误差 mm|末秒目标减实际推力均值 N|积分触顶帧|实际限流帧|',
              '|---|---|---|---:|---:|---:|---:|']
     for r in pairs:
         s = stats[r['name']]
@@ -63,7 +106,7 @@ def publish():
                      f"{float(s['gap_mean_N']):.3f}|{s['integral_limit_frames']}|{s['current_limit_frames']}|")
     lines.extend(['','R10 与 R15 只锚定 trim-VG 原控制。五个稳态空气样本不足以证明动态能力。湿干开关与盘点差异不直接证明误报。积分触顶只说明受限。仅反馈增益干预支持同一对象内的条件化控制差异。保留原默认。'])
     (OUT/'controller-scope.md').write_text('\n'.join(lines)+'\n')
-    write(OUT/'manifest.json',dict(lock=sha256(LOCK),files={
+    write(OUT/'manifest.json',dict(lock=sha256(LOCK),source=source_identity(),files={
         str(p.relative_to(OUT)):sha256(p) for p in sorted(OUT.rglob('*'))
         if p.is_file() and p.name!='manifest.json'}))
 

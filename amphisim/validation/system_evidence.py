@@ -42,9 +42,13 @@ def checked_start(info):
     return model
 
 
+def tilt_degrees(h):
+    return np.rad2deg(np.arccos(np.clip(1-2*(h[:,1:3]**2).sum(1),-1,1)))
+
+
 def metrics(h):
     dt = np.diff(h['t'])
-    tilt = np.rad2deg(np.arccos(np.clip(1-2*(h['quaternion_wxyz'][:,1:3]**2).sum(1),-1,1)))
+    tilt = tilt_degrees(h['quaternion_wxyz'])
     return dict(final_z_m=h['position_world_m'][-1,2],tilt_deg=max(tilt),
                 peak_N=h['T'].max(), peak_Nm=h['Q'].max(),
                 impulse_Ns=dt@h['T'][:-1].sum(1), impulse_Nms=dt@h['Q'][:-1].sum(1))
@@ -101,6 +105,9 @@ def contrasts(rows):
     for prefix in ('common-','trim-'):
         for a,b in PAIRS:
             names = [prefix+x for x in ('',a,b,a+b)]
+            if any(n not in rows for n in names):
+                yield dict(group=prefix+a+b,metric='uncovered',sources='|'.join(names))
+                continue
             records = [read(OUT/n/'trial.json') for n in names]
             for r in records[1:]:
                 verify(protocol(records[0]),protocol(r))
@@ -123,11 +130,22 @@ def freeze():
     extra = read(OUT/'bias-plan.json')
     verify(extra,{'bias':dict(arm='',bias=.001)})
     jobs = design['jobs'] | extra
+    rows,blocked = {},{}
     for name,job in jobs.items():
-        verify(job,read(OUT/name/'trial.json')['job'])
-    rows = {n:audit(n) for n in jobs}
-    save(OUT/'system-coverage.csv',list(rows.values()))
-    save(OUT/'interactions.csv',list(contrasts(rows)))
+        path = OUT/name/'trial.json'
+        if not path.exists() and (OUT/name/'error.json').exists():
+            failure = read(OUT/name/'error.json')
+            verify(job,failure['job'])
+            blocked[name] = failure['error']
+            continue
+        verify(job,read(path)['job'])
+        rows[name] = audit(name)
+    coverage = list(rows.values())+[dict(name=k,mission='unavailable',first_s=v) for k,v in blocked.items()]
+    save(OUT/'system-coverage.csv',coverage)
+    save(OUT/'interactions.csv',sorted(contrasts(rows),key=lambda r:r['metric']=='uncovered'))
+    if blocked:
+        write(OUT/'blocked.json',blocked)
+        raise ValueError('unavailable conditions retained, cannot freeze complete population')
     frozen = dict(bias=sha256(OUT/'bias-plan.json'),platform=sha256(SOURCE/'manifest.json'),plan=sha256(OUT/'system-plan.json'),
                   inputs={n:sha256(OUT/n/'trial.json') for n in rows},controls=design['controls'],
                   diagnostic=design['diagnostic'])
