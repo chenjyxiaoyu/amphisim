@@ -2,6 +2,7 @@
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from functools import partial
+from pathlib import Path
 import shutil
 import numpy as np
 
@@ -64,6 +65,31 @@ def setup(name, *, audit=None):
                                     plan=sha256(PLAN))
 
 
+def protocol_snapshot():
+    """One source and threshold lock per batch, including already completed jobs."""
+    files = [p for p in Path('amphisim').rglob('*.py') if 'validation' not in p.parts]
+    files.extend(Path(__file__).with_name(k+'.py').relative_to(Path.cwd())
+                 for k in ('attribution','system_scope','joint'))
+    protocol = dict(plan=sha256(PLAN),source={str(p):sha256(p) for p in sorted(files)},
+                    fork='independent trim at t=0, identical pre-command state',
+                    replay=dict(rtol=1e-12,atol=1e-12,fields='position m, rpm, T N, Q Nm'),
+                    tracking='signed dz mm, horizontal RMS m, wrench N/Nm, speed rpm, limits in frames',
+                    rules='unchanged mission height 25 mm; R19 position 5 mm, tilt 0.5 deg, peak 5%, impulse 2%',
+                    basis='R17 controller pairs, R19 numerical investigation, R24 dry constant duty')
+    return protocol
+
+
+def verify_protocol():
+    path = ROOT/'protocol.json'
+    protocol = protocol_snapshot()
+    if path.exists():
+        verify(protocol,read(path))
+    elif any(ROOT.glob('*/trial.json')):
+        raise ValueError('missing protocol for cached trajectory')
+    else:
+        write(path,protocol)
+
+
 def run(name):
     m,identity = setup(name)
     folder = ROOT/name
@@ -99,6 +125,7 @@ if __name__=='__main__':
         if shutil.disk_usage(ROOT).free<5*1024**3:
             raise ValueError('need 5 GiB')
         write(PLAN,design())
+    verify_protocol()
     with ProcessPoolExecutor(12) as pool:
         write(ROOT/'held.json',dict(zip(BASE,pool.map(held,BASE),strict=True)))
         for name in pool.map(run,JOBS):

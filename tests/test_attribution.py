@@ -44,3 +44,21 @@ class Attribution(unittest.TestCase):
         reassess(m,run.history.arrays,a,asdict(run.trim))
         with self.assertRaises(ValueError):
             reassess(m,run.history.arrays,dict(a,passed=not a["passed"]),asdict(run.trim))
+
+    def test_native_gaps_hold_commands_between_ticks(self):
+        import numpy as np
+        from amphisim.validation.attribution_report import gaps
+        m = model(dict(arm=''))
+        h = dict(t=np.arange(5)*.0005,control_updated=np.array([False,False,True,False,True]),
+                 rpm=np.full((5,4),500.),T=np.ones((5,4)),Q=np.zeros((5,4)),
+                 command_limited=np.zeros((5,4),bool),current_limited=np.zeros((5,4),bool),
+                 duty=np.zeros((5,4)),recovering=np.zeros(5,bool))
+        for k in ('position_world_m','reference_position_world_m','priority_integrals_m_s'):
+            h[k] = np.zeros((5,3))
+        h['command_target_rpm'] = h['rpm']*h['control_updated'][:,None]
+        h['requested_wrench'] = h['allocated_wrench'] = h['control_updated'][:,None]*[4.,0.,0.,0.]
+        a = dict(crossings=dict(background={},local={}))
+        row = next(gaps('hold',m,a,h))
+        self.assertEqual(row['command_samples'],3)
+        self.assertEqual(row['rpm_rms'],0.)
+        self.assertEqual(row['alloc_actual_N'],0.)
