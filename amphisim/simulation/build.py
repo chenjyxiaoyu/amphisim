@@ -256,10 +256,13 @@ class PreparedModel:
     legacy_policy: Implementation | None = None
     physical_digest: str | None = None
     physical_options_json: str = "{}"
+    legacy_variant: str | None = None
 
     def manifest(self) -> dict:
         result = self._config.snapshot()
         result["experiment_name"] = self.experiment_name
+        if self.legacy_variant is not None:
+            result["historical_control_variant"] = self.legacy_variant
         if self.control is not None or self.pid is not None or self.priority is not None:
             result["control_clock"] = {"period_s": self.clock.control_period_s,
                                        "stride": self.clock.control_stride}
@@ -319,6 +322,22 @@ class PreparedModel:
                 "initial_command": "plant_trim",
             }
             result["observations"]["command_weights"] = "controller_policy"
+        if self.control is not None:
+            result["execution_controller"] = {
+                **result["control_identity"], "mode": self.control.mode, "protocol": "research_v1",
+            }
+        else:
+            nominal_payload = {
+                "propulsion": result["propulsion_sides"]["controller"],
+                "controller": result["controller"], "vehicle": result["vehicle"],
+                "control": result["scenario"]["control"],
+            }
+            result["execution_controller"] = {
+                "mode": result["controller_id"], "protocol": "historical",
+                "controller_version": 1, "state_version": 1 if self.legacy_policy is not None else None,
+                "nominal_sha256": sha256(json.dumps(nominal_payload, sort_keys=True).encode()).hexdigest(),
+                "variant": self.legacy_variant, "rotor_ids": list(self.geometry.rotor_ids),
+            }
         return result
 
 
@@ -712,7 +731,7 @@ def prepare(
     physical_digest = None
     if implementations is None:
         physical_scenario = {key: value for key, value in scenario.items() if key not in {
-            "control_mode", "control_protocol", "control", "control_parameters", "controller_version",
+            "control_mode", "control_protocol", "control", "controller_params", "controller_version",
             "limited_sensor", "observation_mode", "recording", "nominal_water_uncertainty_m",
         }}
         physical_scenario["timing"] = {key: value for key, value in scenario["timing"].items()
@@ -893,3 +912,21 @@ def prepare_replay_plant(model: PreparedModel) -> PreparedModel:
     if model.physical_digest is None or plant.physical_digest != model.physical_digest:
         raise ValueError("held-command replay physical identity mismatch")
     return plant
+
+
+
+def controller_signature(identity):
+    """Compare controller resources and settings separately from the seed-specific object."""
+    return {key: value for key, value in identity.items() if key != "physical_and_control_sha256"}
+
+
+def runtime_source_digest():
+    """Fingerprint the implementation independently of the current Git checkout."""
+    package = Path(__file__).resolve().parents[1]
+    digest = sha256()
+    for source in sorted(package.rglob("*.py")):
+        relative = source.relative_to(package)
+        if relative.parts[0] != "validation":
+            digest.update(relative.as_posix().encode() + b"\0")
+            digest.update(sha256(source.read_bytes()).digest())
+    return digest.hexdigest()

@@ -55,3 +55,24 @@ class ControllerEntrypointTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "batch plan differs"):
                     run_batch(SCENE, (17, 18), root / "parallel", resource_root=ROOT,
                               overrides=PATCH | modified, resume=True)
+
+    def test_shared_trim_can_interleave_independent_controller_states(self):
+        from amphisim.configuration import ScenarioResolver
+        from amphisim.simulation.build import prepare, prepare_replay_plant
+        from amphisim.simulation.initialize import freeze_plant_start, initialize
+        from amphisim.simulation.step import Workspace, step
+
+        resolver = ScenarioResolver(ROOT)
+        model = prepare(resolver.resolve(SCENE, overrides=PATCH | {"control_mode": "load_aware"}), ROOT)
+        start = freeze_plant_start(prepare_replay_plant(model))
+        first, _ = initialize(model, plant_start=start)
+        second, _ = initialize(model, plant_start=start)
+        a, b = Workspace(), Workspace()
+        for _ in range(model.clock.intervals):
+            left, first = step(model, first, None, a, advance=True)
+            right, second = step(model, second, None, b, advance=True)
+            np.testing.assert_array_equal(left.duty, right.duty)
+            np.testing.assert_array_equal(first.body.position_W, second.body.position_W)
+            self.assertEqual(model.control.encode_state(first.dispatch.controller_state),
+                             model.control.encode_state(second.dispatch.controller_state))
+        self.assertEqual(start.state.step, 0)

@@ -5,17 +5,18 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from time import perf_counter
+from types import SimpleNamespace
 
 import numpy as np
 
 from amphisim.configuration import ScenarioResolver
-from amphisim.interactive import RunOptions
 from amphisim.replay_inputs import verify
+from amphisim.results.comparison import first_difference
 from amphisim.results.replay_inputs import read_json
-from amphisim.simulation.build import prepare
+from amphisim.simulation.build import controller_signature, prepare
 from amphisim.simulation.job import execute
 from amphisim.simulation.run import simulate
-from amphisim.validation.control_comparison import _dump, _loads, research_patch
+from amphisim.validation.control_comparison import WAVE, _dump, _loads, research_patch
 from amphisim.validation.contact_control import integrate
 
 
@@ -26,20 +27,18 @@ def _full(root, output, parent):
     destination = output / parent["id"]
     patch = research_patch(parent["scenario"], parent["contact"], parent["algorithm"], "full")
     elapsed = perf_counter()
-    code, outcome = execute(RunOptions(parent["scenario"], str(destination), patch),
-                            resource_root=root, cancelled=lambda: False)
+    options = SimpleNamespace(scenario=parent["scenario"], output_dir=str(destination), overrides=patch,
+                              config_overrides=None, dt=None, duration=None, initial_yaw_deg=None)
+    code, outcome = execute(options, resource_root=root, cancelled=lambda: False)
     elapsed = perf_counter() - elapsed
     meta = read_json(destination, "config.json")
     manifest = meta["manifest"]
     # Publication level changes the comprehensive digest. The plant, controller
     # version/settings, clock and first committed object must match separately.
-    def control_identity(data):
-        return {key: value for key, value in data.items() if key != "physical_and_control_sha256"}
-
     physical = read_json(destination, "initial_checkpoint.json")["physical"]
     pairing = parent["pairing"]
     matched = (
-        control_identity(manifest["control_identity"]) == control_identity(parent["identity"])
+        controller_signature(manifest["control_identity"]) == controller_signature(parent["identity"])
         and manifest["physical_replay_sha256"] == pairing["physical_identity"]
         and physical == pairing["physical_initial"]
         and manifest["observations"]["sensor_timing"] == pairing["sensor"]
@@ -47,7 +46,7 @@ def _full(root, output, parent):
     )
     with np.load(destination / "history.npz", allow_pickle=False) as h:
         events = _loads(h, meta["rotor_ids"])
-    matched &= events == parent["crossings"]
+    matched &= _matching_crossings(parent["crossings"], events)
     return {
         "source_trial": parent["id"], "status": outcome["status"], "mission": outcome["passed"],
         "execution_code": code, "same_physical_and_control_inputs": matched,
@@ -55,6 +54,18 @@ def _full(root, output, parent):
         "wall_s": elapsed, "peak_rss_bytes": meta["runtime"]["peak_rss_bytes"],
         "storage": meta["replay_input"], "total_archive_bytes": sum(p.stat().st_size for p in destination.iterdir()),
     }
+
+
+def _matching_crossings(expected, actual):
+    """Check all previously recorded fields, including earlier summary editions."""
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and all(key in actual and _matching_crossings(value, actual[key])
+                                                for key, value in expected.items())
+    if isinstance(expected, list):
+        return isinstance(actual, list) and len(expected) == len(actual) and all(
+            _matching_crossings(a, b) for a, b in zip(expected, actual, strict=True)
+        )
+    return expected == actual
 
 
 def _resolution_series(history, ids, native_events):
@@ -68,11 +79,18 @@ def _resolution_series(history, ids, native_events):
                 inside = (t >= lower) & (t <= upper)
                 windows[f"{surface}/{rotor_id}/{number}"] = {
                     name: {"peak": float(np.max(np.abs(history[name][inside, rotor]), initial=0.)),
-                           "impulse": integrate(t, history[name][:, rotor], [(lower, upper)])["left"]}
+                           "impulse": integrate(t, history[name][:, rotor], [(lower, upper)])}
                     for name in ("T", "Q")
                 }
     tilt = np.rad2deg(np.arccos(np.clip(1 - 2 * np.sum(history["quaternion_wxyz"][:, 1:3] ** 2, axis=1), -1, 1)))
-    return {"crossings": crossings, "windows": windows, "final_position_m": history["position_world_m"][-1],
+    full = {
+        rotor: {name: {"peak": float(np.max(np.abs(history[name][:, i]))),
+                       "impulse": integrate(t, history[name][:, i], [(t[0], t[-1])])}
+                for name in ("T", "Q")}
+        for i, rotor in enumerate(ids)
+    }
+    return {"crossings": crossings, "windows": windows | {f"full/{k}": v for k, v in full.items()},
+            "final_position_m": history["position_world_m"][-1],
             "peak_tilt_deg": float(np.max(tilt))}
 
 
@@ -94,9 +112,13 @@ def _resolution_compare(native, refined):
     exceeded = []
     for window, baseline in native["windows"].items():
         for name, floor in (("T", 1e-4), ("Q", 1e-6)):
-            for metric, relative in (("peak", .05), ("impulse", .02)):
-                a, b = baseline[name][metric], refined["windows"][window][name][metric]
-                threshold = max(abs(a) * relative, floor * (.2 if metric == "impulse" else 1.))
+            current = refined["windows"][window][name]
+            checks = [("peak", baseline[name]["peak"], current["peak"], .05, floor)]
+            for method in ("left", "linear"):
+                checks.append((f"impulse_{method}", baseline[name]["impulse"][method],
+                               current["impulse"][method], .02, floor * .2))
+            for metric, a, b, relative, minimum in checks:
+                threshold = max(abs(a) * relative, minimum)
                 if abs(a - b) > threshold:
                     exceeded.append({"window": window, "quantity": name, "metric": metric,
                                      "native": a, "refined": b, "threshold": threshold})
@@ -109,12 +131,14 @@ def _resolution_compare(native, refined):
 
 def _refine(root, parent):
     patch = research_patch(parent["scenario"], parent["contact"], parent["algorithm"])
-    wave = parent["scenario"] == "spectrum_coupled_exit"
+    wave = parent["scenario"] == WAVE
     if wave:
         patch["model_versions"] = {"wake_period_s": .001}
     resolver = ScenarioResolver(root)
     results = {}
     native = None
+    native_samples = None
+    fields = ("t", "position_world_m", "rpm", "T", "Q", "bus", "duty")
     for level, (dt, disk) in {"native": (.001, (4, 12)), **LEVELS}.items():
         overrides = patch | {"timing": patch["timing"] | {"dt_s": dt}}
         model = prepare(resolver.resolve(parent["scenario"], overrides=overrides), root, disk_resolution=disk)
@@ -122,12 +146,18 @@ def _refine(root, parent):
         metrics = _resolution_series(run.history.arrays, model.geometry.rotor_ids, parent["crossings"])
         if native is None:
             native = metrics
-            if metrics["crossings"] != parent["crossings"] or run.report.acceptance["passed"] != parent["mission"]:
+            native_samples = {name: run.history[name] for name in fields}
+            if not _matching_crossings(parent["crossings"], metrics["crossings"]) or run.report.acceptance["passed"] != parent["mission"]:
                 raise ValueError(f"refinement origin does not reproduce screened trial {parent['id']}")
+        difference = None
+        if level != "native":
+            stride = round(.001 / dt)
+            sampled = {name: run.history[name][::stride] for name in fields}
+            difference = first_difference(native_samples, sampled, atol=1e-12, rtol=1e-12)
         results[level] = {
             "dt_s": dt, "disk": disk, "clock": asdict(model.clock),
             "mission": run.report.acceptance["passed"], "status": run.status,
-            "failure": run.report.failure, "metrics": metrics,
+            "failure": run.report.failure, "metrics": metrics, "first_aligned_difference": difference,
             "comparison": None if level == "native" else _resolution_compare(native, metrics),
         }
     return {"source_trial": parent["id"], "levels": results}
@@ -154,7 +184,7 @@ def main():
     flagged = {name for (a, b), pair in pairs.items()
                if pair["comparable"] and next(row["mission"] for row in rows if row["id"] == a) !=
                next(row["mission"] for row in rows if row["id"] == b) for name in (a, b)}
-    wave = [row for row in rows if row["scenario"] == "spectrum_coupled_exit"]
+    wave = [row for row in rows if row["scenario"] == WAVE]
     peak = max(wave, key=lambda row: max(abs(event["channels"]["T"]["peak"])
                                         for rotor in row["crossings"]["local"].values()
                                         for event in rotor["events"]))

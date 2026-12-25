@@ -15,7 +15,7 @@ from amphisim.results.control_frames import DecisionFrames
 from amphisim.results.six_dof import (
     ArchiveCancelled, json_ready, reserve_output_dir, write_archive, write_incomplete,
 )
-from amphisim.simulation.build import prepare
+from amphisim.simulation.build import prepare, runtime_source_digest
 from amphisim.simulation.checkpoint import checkpoint_snapshot, load_checkpoint, restore
 from amphisim.results.wake import WakeRecorder
 from amphisim.simulation.run import simulate
@@ -45,6 +45,7 @@ def _metadata(model, result) -> dict:
     }
     return {
         "schema_version": 1,
+        "runtime_source_sha256": runtime_source_digest(),
         "archive_kind": resolved.get("model_version", "dry_hover_core_v1"),
         "scenario_id": resolved["scenario_id"],
         "case": resolved["case"],

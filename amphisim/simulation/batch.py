@@ -5,7 +5,6 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 import csv
 from dataclasses import dataclass
 import fcntl
-from hashlib import sha256
 import json
 from math import sqrt
 from multiprocessing import get_context
@@ -23,7 +22,7 @@ from amphisim.configuration import ScenarioResolver
 from amphisim.results.reader import open_archive
 from amphisim.results.six_dof import json_ready, reserve_output_dir
 from amphisim.results.trajectory import trajectory_statistics
-from amphisim.simulation.build import prepare
+from amphisim.simulation.build import controller_signature, prepare, runtime_source_digest
 from amphisim.simulation.job import execute
 
 _SPAWN_ENVIRONMENT_LOCK = Lock()
@@ -127,35 +126,17 @@ class Trial:
         return {"number": self.number, "seed": self.seed, "outcome": outcome, **details}
 
 
-def runtime_source_digest():
-    """Fingerprint the implementation independently of the current Git checkout."""
-    package = Path(__file__).resolve().parents[1]
-    digest = sha256()
-    for source in sorted(package.rglob("*.py")):
-        relative = source.relative_to(package)
-        if relative.parts[0] != "validation":
-            digest.update(relative.as_posix().encode() + b"\0")
-            digest.update(sha256(source.read_bytes()).digest())
-    return digest.hexdigest()
-
-
 def _controller_metadata(meta):
     snapshot = meta["resolved_config"]
-    identity = snapshot.get("control_identity", {})
+    identity = snapshot["execution_controller"]
     return {
         "mode": snapshot["controller_id"], "protocol": snapshot.get("control_protocol", "historical"),
         "identity": identity, "clock": snapshot.get("control_clock"),
+        "runtime_source_sha256": meta["runtime_source_sha256"],
         "sensor_timing": snapshot["observations"].get("sensor_timing"),
         "recording_level": meta["recording_level"],
         "replay_inputs_declared": "replay_input" in meta,
     }
-
-
-def _shared_controller_identity(snapshot):
-    identity = dict(snapshot.get("control_identity", {}))
-    # The combined identity is seed-specific. The nominal controller is common.
-    identity.pop("physical_and_control_sha256", None)
-    return identity
 
 
 def _matches_trial(meta, trial, plan):
@@ -171,10 +152,13 @@ def _matches_trial(meta, trial, plan):
         and environment["water_surface"].get("seed") == trial.seed
         and snapshot["background_wave"].get("seed") == trial.seed
         and actual_scenario == expected["scenario"]
-        and _shared_controller_identity(snapshot) == _shared_controller_identity(expected)
+        and controller_signature(snapshot.get("control_identity", {})) == controller_signature(expected.get("control_identity", {}))
         and snapshot.get("controller_id") == expected.get("controller_id")
         and snapshot.get("control_clock") == expected.get("control_clock")
         and snapshot["observations"] == expected["observations"]
+        and controller_signature(snapshot["execution_controller"]) ==
+            controller_signature(expected["execution_controller"])
+        and meta["runtime_source_sha256"] == plan["runtime_source_sha256"]
         and {**environment, "water_surface": actual_surface} == {**expected["environment"], "water_surface": expected_surface}
         and all(snapshot[key] == expected[key] for key in ("vehicle", "propulsion", "controller", "effective_models", "static_table"))
     )
@@ -235,8 +219,8 @@ def _committed(directory, trial, plan, root):
         identity = prepare(config, root).manifest()["control_identity"]
         if meta["resolved_config"]["control_identity"] != json_ready(identity):
             raise ValueError(f"trial controller and physical identity changed: {trial.name}")
-        if row.get("controller") != _controller_metadata(meta):
-            raise ValueError(f"trial controller metadata disagrees with archive: {trial.name}")
+    if row.get("controller") != _controller_metadata(meta):
+        raise ValueError(f"trial controller metadata disagrees with archive: {trial.name}")
     if meta["status"] == "complete":
         archive = open_archive(path)
         row["evaluation"] = archive.assessment["evaluation"]
@@ -412,8 +396,7 @@ def run_batch(scenario, seeds, output, *, resource_root, workers=1, resume=False
     model = prepare(config, root)
     plan = {"schema_version": 1, "scenario": scenario, "seeds": list(seeds),
             "overrides": patch, "resolved": model.manifest()}
-    if model.control is not None:
-        plan["runtime_source_sha256"] = runtime_source_digest()
+    plan["runtime_source_sha256"] = runtime_source_digest()
     limit = min(len(seeds), _worker_limit(workers, model, patch["recording"]["level"]))
     if resume:
         if not str(output).strip() or Path(output).is_symlink():

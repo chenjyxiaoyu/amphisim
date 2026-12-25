@@ -18,13 +18,15 @@ from .joint import WAVE, clocks
 def guard(base,m,key):
     validate_drive(m)
     for f in fields(base):
-        if f.name not in ('priority','priority_command','sensor','model_digest'):
+        if f.name not in ('priority','priority_command','sensor','model_digest','legacy_variant'):
             if getattr(m,f.name) is not getattr(base,f.name):
                 raise ValueError(f.name)
     verify((.7,key=='inverse',2. if key=='integral' else 1.,.005 if key=='delay' else 0.),
            (m.priority_command.speed_feedback,m.priority_command.loaded_feedforward,
             m.priority.args[0].integral_limit,getattr(m.sensor,'delay_s',None)))
     expected = candidate(base,key)
+    verify(expected.legacy_variant,m.legacy_variant)
+    verify(expected.model_digest,m.model_digest)
     verify(expected.sensor,m.sensor)
     verify(expected.priority.args,m.priority.args)
     if expected.priority.func is not m.priority.func:

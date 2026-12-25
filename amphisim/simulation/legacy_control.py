@@ -78,4 +78,4 @@ def bind_historical_variant(model, variant):
     else:
         raise ValueError(f"unknown historical diagnostic: {variant}")
     identity = sha256(f"{model.model_digest}:legacy-diagnostic-v1:{variant}".encode()).hexdigest()
-    return replace(model, **changes, model_digest=identity)
+    return replace(model, **changes, model_digest=identity, legacy_variant=variant)
