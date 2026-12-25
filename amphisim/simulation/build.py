@@ -23,6 +23,8 @@ from amphisim.control.allocation import PriorityAllocation, x_pid_mixer
 from amphisim.control.command import AirCommand, AirCommandMap, PriorityCommandMap, hold_duty
 from amphisim.control.attitude_priority import AttitudePriority
 from amphisim.control.controller import AirPID
+from amphisim.control.registry import BoundController, research_registration
+from amphisim.nominal import freeze_nominal
 from amphisim.control.load_aware import RotorLoadEstimator
 from amphisim.control.clocks import ClockSensor
 from amphisim.control.observations import LimitedSensor, Observation, sample_ideal
@@ -303,6 +305,32 @@ def prepare_scenario(resources, scenario_id, cli_options, overrides, *, plant_tr
     return prepare(config, resources, plant_trial=plant_trial, **options)
 
 
+def _load_nominal_map(config, snapshot):
+    kind = snapshot["effective_models"]["static_map"]
+    loader = load_rebuilt if kind == "bemt_residual_v1" else load_reference_calibration
+    try:
+        return loader(config.resource_root, snapshot["propulsion"]["propeller"], snapshot["environment"])
+    except ValueError as error:
+        raise ValueError(f"scenario {snapshot['scenario_id']!r}: {error}") from error
+
+
+def prepare_control(config: ResolvedConfig, resources: str | Path) -> BoundController:
+    """Assemble the C02 research controller without constructing a physical object."""
+    if resources == "" or Path(resources).resolve() != config.resource_root:
+        raise ValueError("resource root must match the root used to resolve the scenario")
+    snapshot = config.snapshot()
+    scenario = snapshot["scenario"]
+    if scenario.get("control_protocol") != "research_v1":
+        raise ValueError("independent controller assembly requires research_v1")
+    registration = research_registration(scenario)
+    if snapshot["effective_models"]["static_map"] not in {"tabulated", "bemt_residual_v1"}:
+        raise ValueError("research controller requires a reversible static table")
+    propeller_map, _ = _load_nominal_map(config, snapshot)
+    nominal = freeze_nominal(snapshot, propeller_map)
+    algorithm = registration.factory(nominal, scenario.get("controller_params", {}))
+    return BoundController(scenario["control_mode"], nominal, registration, algorithm)
+
+
 def prepare(
     config: ResolvedConfig, resources: str | Path, *,
     implementations: Mapping[Capability, Implementation] | None = None,
@@ -326,6 +354,8 @@ def prepare(
     ):
         raise ValueError("experiment_name must be a safe ID distinct from scenario_id")
     scenario = snapshot["scenario"]
+    if scenario.get("control_protocol") == "research_v1":
+        raise ValueError("research_v1 requires prepare_control until the unified dispatcher is available")
     wet = scenario["crossing"] != "hover" or scenario["near_water_model"] != "off"
     if shallow_channels is not None and (not wet or scenario["contact_model"] != "disk_shallow"):
         raise ValueError("shallow channel overrides require a wet disk_shallow model")
@@ -382,13 +412,7 @@ def prepare(
     propeller_map = table_source = None
     static_capability = ("static_map", snapshot["effective_models"]["static_map"])
     if registry[static_capability] is PropellerMap.lookup:
-        try:
-            loader = load_rebuilt if static_capability[1] == "bemt_residual_v1" else load_reference_calibration
-            propeller_map, table_source = loader(
-                config.resource_root, snapshot["propulsion"]["propeller"], snapshot["environment"],
-            )
-        except ValueError as error:
-            raise ValueError(f"scenario {scenario_id!r}: {error}") from error
+        propeller_map, table_source = _load_nominal_map(config, snapshot)
     loaded_plant_map = propeller_map
     if controller_interpolation is not None:
         if propeller_map is None:

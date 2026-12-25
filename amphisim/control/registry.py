@@ -1,0 +1,104 @@
+"""Static research controller declarations and independent hold example."""
+
+from dataclasses import dataclass
+from math import isfinite
+from types import MappingProxyType
+from typing import Callable, Protocol
+
+from amphisim.core.control_port import ControlFrame, Decision, duty_vector
+
+
+class Controller(Protocol):
+    def initial_state(self, initial_duty, start_s: float) -> object: ...
+    def compute(self, frame: ControlFrame, state: object) -> Decision: ...
+
+
+class HoldExample:
+    __slots__ = ()
+
+    def initial_state(self, initial_duty, start_s):
+        return 0
+
+    def compute(self, frame, state):
+        return Decision(frame.held_duty, state + 1)
+
+
+def empty_parameters(parameters):
+    if parameters != {}:
+        raise ValueError("hold_example requires an empty controller_params object")
+
+
+def counter(value):
+    if type(value) is not int or value < 0:
+        raise ValueError("hold_example state must be a nonnegative integer")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class Registration:
+    version: int
+    state_version: int
+    validate_parameters: Callable
+    factory: Callable
+    encode: Callable
+    decode: Callable
+
+
+LEGACY_MODES = frozenset({"pid", "load_aware"})
+RESEARCH_CONTROLLERS = MappingProxyType({
+    "hold_example": Registration(1, 1, empty_parameters, lambda nominal, params: HoldExample(),
+                                 counter, counter),
+})
+
+
+def research_registration(scenario):
+    mode = scenario["control_mode"]
+    registration = RESEARCH_CONTROLLERS.get(mode)
+    if registration is None:
+        raise ValueError(f"unknown research control_mode {mode!r}")
+    if scenario.get("controller_version", registration.version) != registration.version:
+        raise ValueError(f"unsupported controller_version for {mode!r}")
+    registration.validate_parameters(scenario.get("controller_params", {}))
+    if scenario["observation_mode"] != "limited":
+        raise ValueError("research_v1 requires limited observations")
+    return registration
+
+
+@dataclass(frozen=True, slots=True)
+class BoundController:
+    mode: str
+    nominal: object
+    registration: Registration
+    algorithm: Controller
+
+    def initial_state(self, initial_duty, start_s):
+        if not isfinite(start_s) or start_s < 0:
+            raise ValueError("invalid controller start time")
+        candidate = self.algorithm.initial_state(duty_vector(initial_duty), start_s)
+        self.registration.encode(candidate)
+        return candidate
+
+    def compute(self, frame: ControlFrame, state: object) -> Decision:
+        if type(frame) is not ControlFrame:
+            raise ValueError("controller requires a restricted ControlFrame")
+        self.registration.encode(state)
+        decision = self.algorithm.compute(frame, state)
+        if type(decision) is not Decision:
+            raise ValueError("controller must return a Decision")
+        self.registration.encode(decision.next_state)
+        return decision
+
+    def encode_state(self, state):
+        return {"control_mode": self.mode, "controller_version": self.registration.version,
+                "state_version": self.registration.state_version, "state": self.registration.encode(state)}
+
+    def decode_state(self, payload):
+        if not isinstance(payload, dict) or set(payload) != {
+            "control_mode", "controller_version", "state_version", "state"
+        } or payload["control_mode"] != self.mode or any(
+            type(payload[key]) is not int or payload[key] != expected
+            for key, expected in (("controller_version", self.registration.version),
+                                  ("state_version", self.registration.state_version))
+        ):
+            raise ValueError("incompatible controller state envelope")
+        return self.registration.decode(payload["state"])

@@ -7,6 +7,8 @@ from math import radians
 from pathlib import Path
 import re
 
+from amphisim.control.registry import LEGACY_MODES, research_registration
+
 from .schema import (
     CONTROLLER, ENVIRONMENT, MODELS, NUMBER, PROPULSION, SCENARIO, VEHICLE, validate_shape,
 )
@@ -133,6 +135,17 @@ class ScenarioResolver:
             if (recovery["depth_ratio"] <= 0 or not 0 <= recovery["shallow_factor"] <= 1
                     or recovery.get("exponent", 1) <= 0):
                 fail(path, "invalid recovery parameter")
+        if scenario.get("control_protocol") == "research_v1":
+            if "observation_mode" not in patch and "control_protocol" not in base:
+                merge(scenario, {"observation_mode": "limited"}, sources, "research_v1", "scenario")
+            try:
+                research_registration(scenario)
+            except ValueError as error:
+                fail("scenario.control_mode", str(error))
+        elif scenario["control_mode"] not in LEGACY_MODES:
+            fail("scenario.control_mode", "expected a legacy control ID or explicit research_v1")
+        elif {"controller_params", "controller_version"} & scenario.keys():
+            fail("scenario.control_mode", "controller settings require research_v1")
         if scenario["control_mode"] == "load_aware":
             if patch.get("observation_mode", "limited") != "limited":
                 fail("scenario.observation_mode", "load_aware requires limited observations")
