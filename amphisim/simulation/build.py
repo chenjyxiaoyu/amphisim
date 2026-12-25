@@ -24,6 +24,7 @@ from amphisim.control.command import AirCommand, AirCommandMap, PriorityCommandM
 from amphisim.control.attitude_priority import AttitudePriority
 from amphisim.control.controller import AirPID
 from amphisim.control.load_aware import RotorLoadEstimator
+from amphisim.control.clocks import ClockSensor
 from amphisim.control.observations import LimitedSensor, Observation, sample_ideal
 from amphisim.core.clock import FixedClock
 from amphisim.core.types import BodyState, LoadTerms, Reference, constant_array
@@ -241,7 +242,7 @@ class PreparedModel:
     model_digest: str | None = None
     priority: Callable | None = None
     priority_command: PriorityCommandMap | None = None
-    sensor: LimitedSensor | None = None
+    sensor: LimitedSensor | ClockSensor | None = None
     source_snapshot_json: str = "{}"
     controller_map: PropellerMap | None = None
     load_estimator: RotorLoadEstimator | None = None
@@ -753,3 +754,12 @@ def _water_models(snapshot, root, displacement, geometry, prop, near, disk_grid)
     return WaterModels(surface, background_sample, disk_stop, indices, wake, grid, coupled, scenario["rotor_memory_scale"], blades.get(prop.params.B, 0.),
                        distributed, sectional, retained, film, near, json.dumps(provenance, allow_nan=False), models["water_rate"] == "background",
                        scenario.get("rotor_vortex", True))
+
+
+def bind_clocks(model: PreparedModel, sensor: ClockSensor) -> PreparedModel:
+    """Bind an experimental observation protocol without changing the plant."""
+    if model.load_estimator is None or model.wet_step is None or not model.model_digest:
+        raise ValueError("requires a checkpointable limited crossing model")
+    key = model.model_digest + json.dumps(asdict(sensor),sort_keys=True)
+    return replace(model,sensor=sensor,model_digest=sha256(key.encode()).hexdigest(),
+                   load_estimator=replace(model.load_estimator,max_age_s=sensor.max_age_s))

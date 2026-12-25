@@ -7,6 +7,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from amphisim.control.command import AirCommand
+from amphisim.control.clocks import ClockSensor
 from amphisim.control.observations import Observation, filtered_wet
 from amphisim.core.types import BodyLoads, BodySolution, BodyState, Reference, constant_array
 from amphisim.motor import ElectricalStep, advance as advance_motor
@@ -143,8 +144,12 @@ def step(
     if model.sensor is None:
         observation = bindings.observe(state.body, speed)
     else:
-        sensor_state = model.sensor.sample(sensor_state, index, dt_s, state.body, speed, wet_switch,
-                                           model.wet_detection_alpha)
+        if isinstance(model.sensor, ClockSensor):
+            sensor_state = model.sensor.sample_clearance(sensor_state, index, dt_s, state.body, speed,
+                                                        wet_loads.detection_clearance, model.wet_detection_alpha)
+        else:
+            sensor_state = model.sensor.sample(sensor_state, index, dt_s, state.body, speed, wet_switch,
+                                               model.wet_detection_alpha)
         available = sensor_state.available
         observation = None if available is None else available.observation
         observed_time = -1. if available is None else available.time_s
