@@ -57,6 +57,10 @@ def metrics(h):
 def audit(name):
     info,h = history(name)
     m = checked_start(info)
+    return audit_history(name,info,h,m)
+
+
+def audit_history(name,info,h,m):
     dt = m.clock.dt_s
     t = h['t']
     np.testing.assert_allclose(t,np.arange(m.clock.intervals+1)*dt,rtol=0,atol=1e-12)

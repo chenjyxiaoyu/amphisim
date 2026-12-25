@@ -66,9 +66,9 @@ def sequences(a,h,j):
                     for i in np.flatnonzero(dry[1:]!=dry[:-1])+1]
 
 
-def compare(left,right):
-    a,x = native(left)
-    b,y = native(right)
+def compare(left,right,loader=native):
+    a,x = loader(left)
+    b,y = loader(right)
     key = dict(left=left,right=right)
     position = np.linalg.norm(x['position_world_m'][-1]-y['position_world_m'][-1])
     tilt = abs(metrics(x)['tilt_deg']-metrics(y)['tilt_deg'])
