@@ -76,3 +76,24 @@ class PlatformChecks(unittest.TestCase):
             b,_ = step(models[1],state,None,Workspace(),advance=True)
             np.testing.assert_array_equal(a.duty,b.duty)
             state = next_state
+
+    def test_hull_negative_controls(self):
+        from types import SimpleNamespace
+        from amphisim.validation.hull_platform import check_assembly
+        dry = SimpleNamespace(mass_kg=1.,inertia_B=np.eye(3))
+        terms = SimpleNamespace(force_W=np.array([[0.,0.,2.]]),moment_B=np.array([[1.,0.,0.]]))
+        force,moment = terms.force_W[0],terms.moment_B[0]
+        for f,m,n in ((0*force,moment,2),(force,-moment,2),(force,moment,3)):
+            with self.assertRaises(AssertionError):
+                check_assembly(f,m,n*np.eye(6),dry,np.eye(6),terms)
+
+    def test_wake_clock_and_boundary(self):
+        from amphisim.environment.wake_grid import WakeGrid
+        from amphisim.validation.wave_platform import impulse
+        grid = WakeGrid.build(.0889,.2,9.80665)
+        hubs = np.array([[.14,.14],[-.14,.14],[-.14,-.14],[.14,-.14]])
+        history,frame = impulse(grid,hubs,1,2,"grid")
+        np.testing.assert_array_equal(history[:2],0.)
+        self.assertLess(history[2,0],0.)
+        self.assertGreater(frame.center_m[0],0.)
+        self.assertEqual(grid.sample(frame,np.array([[3.,0.]]))[0][0],0.)

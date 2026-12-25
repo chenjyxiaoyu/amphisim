@@ -4,10 +4,11 @@ from pathlib import Path
 
 import numpy as np
 
+from amphisim.core.types import relax
 from amphisim.environment.spectrum import generate
 from amphisim.environment.water_surface import LinearWaves, StillWater
 from amphisim.environment.wake_grid import WakeGrid, depression
-from .platform_checks import output, save, native, ROOT, windows
+from .platform_checks import baseline, output, save, native, ROOT, windows
 from .contact_closed import make_model, WAVE
 from .paired_trials import write
 
@@ -39,6 +40,7 @@ def impulse(grid,hubs,count,stride,mode):
     frame = grid.initialize(center)
     width = np.full(4,.09)
     history = []
+    depth = np.zeros(4)
     for k in range(1200):
         head = .01*(np.arange(4)<count)*(k<200)
         if mode=="grid":
@@ -46,7 +48,8 @@ def impulse(grid,hubs,count,stride,mode):
             frame = grid.advance(frame,next_step=k+1,stride=stride,dt_s=.0005,
                 center=np.array([.25 if k>=800 else 0.,0.]),hubs=hubs,width=width,head=head)
         elif mode=="analytic":
-            value = depression(hubs,hubs,np.zeros_like(hubs),width,0.,head,0.)[0]
+            value = depression(hubs,hubs,np.zeros_like(hubs),width,0.,depth,0.)[0]
+            depth = relax(depth,head,.0005,np.sqrt(width/9.80665))
         else:
             value = np.zeros(4)
         history.append(value)
@@ -67,21 +70,30 @@ def run():
     save(folder/"surface-checks.csv",checks)
     rows = []
     hubs = model.geometry.hub_arm_B[:,:2]
+    t = np.arange(1200)*.0005
+    points = np.column_stack((hubs,np.zeros(4)))
+    background = np.array([surfaces["15"].sample(points,time).eta_m for time in t])
+    vortex = np.array([depression(hubs,hubs,np.zeros_like(hubs),.045,0.,
+                       np.full(4,.002 if .05<=time<.15 else 0.),0.)[0] for time in t])
     for mode,scale,stride in (("off",1,2),("analytic",1,2),("grid",1,2),("grid",2,2),("grid",1,1)):
         grid = WakeGrid.build(model.wet_step.grid.radius_m,.2,model.dry_body.gravity_mps2,refinement=scale)
         for count in (0,1,2,4):
             history,frame = impulse(grid,hubs,count,stride,mode)
             for j,rotor in enumerate(model.geometry.rotor_ids):
                 y = history[:,j]
+                detect = background[:,j]+y
+                local = detect+vortex[:,j] if mode!="off" and count else detect
                 active = np.flatnonzero(abs(y[200:])>1e-4)
                 rows.append(dict(mode=mode,dx=grid.dx,period_s=stride*.0005,sources=count,rotor=rotor,
-                    peak_m=y.min(),neighbor_or_self_m=abs(y).max(),recovery_s=None if len(active) and
+                    background_peak_m=background[:,j].max(),detection_peak_m=detect.max(),
+                    local_peak_m=local.max(),vortex_m=abs(local-detect).max(),
+                    crossings=int(np.count_nonzero(np.diff(local>=0))),peak_m=y.min(),neighbor_or_self_m=abs(y).max(),recovery_s=None if len(active) and
                     active[-1]==999 else (active[-1]+1)*.0005 if len(active) else 0.,
                     remap_m=frame.center_m.tolist(),outside=bool(np.any(abs(hubs-frame.center_m)>grid.half_cells*grid.dx))))
     save(folder/"wake-response.csv",rows)
     events = []
     for seed in (15,17):
-        _,h = native(next((ROOT/"R05").glob(f"{WAVE}-{seed}-hub*nominal*True")))
+        _,h = native(baseline(WAVE,seed))
         for j,rotor in enumerate(model.geometry.rotor_ids):
             for layer in ("height_background_m","height_detection_m","height_local_m","disk_sample_min_clearance_m"):
                 for a,b in windows(h[layer][:-1,j]<0):

@@ -4,7 +4,7 @@ import numpy as np
 
 from amphisim.motor import feedforward_duties_on_loaded_bus, advance
 from .contact_closed import make_model,WAVE
-from .platform_checks import ROOT,output,native,save
+from .platform_checks import baseline, ROOT,output,native,save
 from .shallow_inputs import BASELINES,verify_native,read_json
 from .shallow_feedback import shaft_arm,NOMINAL
 from .joint import model_for
@@ -42,7 +42,7 @@ def scan(model,h,k):
 
 def run():
     model = make_model(Path.cwd(),WAVE,"joint",.001,1,17)
-    _,h = native(next((ROOT/"R05").glob("*exit-17-hub*joint*")))
+    _,h = native(baseline(WAVE,17,"joint"))
     save(output(10)/"attitude-slice.csv",[r for i in range(9000,10001,250) for r in scan(model,h,i)])
     rows = []
     for case in BASELINES:

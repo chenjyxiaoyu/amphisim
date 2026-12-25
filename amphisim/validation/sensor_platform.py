@@ -9,7 +9,7 @@ from amphisim.control.observations import LimitedSensor, SensorState, Observatio
 from amphisim.core.types import BodyState
 from .platform_closed import INCLINED,WAVE,make_model
 from .paired_trials import write
-from .platform_checks import native, ROOT, save, output
+from .platform_checks import baseline, native, ROOT, save, output
 
 PROTOCOL = dict(baseline={},delay2=dict(delay_s=.002),delay5=dict(delay_s=.005),
     expire=dict(delay_s=.010),hold=dict(period_s=.002),bias=dict(bias=.001),
@@ -17,9 +17,10 @@ PROTOCOL = dict(baseline={},delay2=dict(delay_s=.002),delay5=dict(delay_s=.005),
 
 
 def paired(job):
-    scene,seed,arm = job
+    scene,seed,arm = job[:3]
+    drive = job[3] if len(job)>3 else "nominal"
     model = make_model(Path.cwd(),scene,"W",.001,1,seed)
-    path = next((ROOT/"R05").glob(f"{scene}-{seed}-hub*nominal*True"))
+    path = baseline(scene,seed,drive)
     _,h = native(path,"t position_world_m velocity_world_mps quaternion_wxyz omega_body_radps rpm duty height_detection_m disk_sample_min_clearance_m weight_used command_curve_weights".split())
     features = dict(PROTOCOL[arm])
     jitter = features.pop("jitter",0.)
@@ -27,7 +28,7 @@ def paired(job):
     rng = np.random.default_rng(17)
     state = SensorState()
     estimate = EstimateState().issue(0,h["duty"][0])
-    ident = f"paired-{scene}-{seed}-{arm}"
+    ident = f"paired-{scene}-{seed}-{arm}" + ("-joint" if drive=="joint" else "")
     times = []
     weights,switches = [],[]
     t = h["t"]
@@ -44,6 +45,7 @@ def paired(job):
             return [dict(id=ident,status="timeout",used_s=now)], []
         frame = state.available
         if frame is None:
+            estimate = estimate.issue(now,h["duty"][k])
             continue
         obs = frame.observation
         w,estimate,_ = model.load_estimator.update(estimate,now,frame.time_s,obs,.001)
@@ -62,6 +64,8 @@ def paired(job):
     start = len(t)-len(times)
     w = np.asarray(weights)
     switches = np.asarray(switches)
+    if arm=="baseline":
+        np.testing.assert_allclose(w,h["command_curve_weights"],atol=1e-12,rtol=1e-12)
     rows = []
     for window,a,b in (("full",start,len(t)),("reentry",5265,5465)):
         if b>len(t):
@@ -76,7 +80,9 @@ def paired(job):
             departures = np.flatnonzero((actual[:-1,1]>=.01)&(actual[1:,1]<.01))+1
             delays = []
             for i in departures:
-                hits = np.flatnonzero(predicted[i:,1]<.01)
+                returns = np.flatnonzero(actual[i:,1]>=.01)
+                stop = i+returns[0] if len(returns) else len(actual)
+                hits = np.flatnonzero(predicted[i:stop,1]<.01)
                 delays.append(None if not hits.size else hits[0]*.001)
             rows.append(dict(id=ident,window=window,rotor=rotor,samples=b-a,
                 false_positive=int(sum(measured&~expected)),false_negative=int(sum(~measured&expected)),

@@ -4,9 +4,19 @@ from pathlib import Path
 import numpy as np
 
 from amphisim.core.frames import rotation_WB
+from amphisim.propeller.disk import DiskGrid
 from amphisim.propeller.disk_shallow import targets
-from .platform_checks import ROOT, native, inflow, passages, save, output, windows
+from .platform_checks import baseline, ROOT, native, inflow, passages, save, output, windows
 from .wave_platform import controlled, WAVE
+
+
+def clearance(x,t,kind):
+    z = .025*np.cos(4*np.pi*t/.3)
+    if kind=="tilt":
+        return z[:,None,None]+.25*x
+    if kind=="crest":
+        return z[:,None,None]-.03*np.exp(-((x-.05)/.015)**2)
+    return np.full_like(x,{"dry":.1,"deep":-.2,"symmetric":-.02}[kind])
 
 
 def phase(model, rpm, count, kind):
@@ -18,18 +28,22 @@ def phase(model, rpm, count, kind):
     radial = np.linalg.norm(grid.offset_B[:,::grid.sectors],axis=-1)
     weights = np.repeat(grid.load_weights[:,::grid.sectors],2,axis=1)*grid.sectors/2
     air,water = [model.propeller_map.lookup(np.full(4,rpm),m) for m in ("air","water")]
+    disks = []
+    for scale in (1,2):
+        sample = DiskGrid.build(grid.axis_B,grid.radius_m,params.hubR,rings=4*scale,sectors=12*scale)
+        x = np.broadcast_to(sample.offset_B[...,0],(len(t),4,48*scale**2))
+        disks.append(targets(clearance(x,t,kind),sample.load_weights,params.band_m,grid.radius_m)[0][:-1].mean(0))
     for index in range(count):
         theta = index*np.pi/count + t[:,None]*spin*rpm*np.pi/30
         x = (np.cos(theta[...,None,None]+np.array([0,np.pi]))*radial[None,:,:,None]).reshape(len(t),4,-1)
-        z = .025*np.cos(4*np.pi*t/.3)
-        h = {"dry":.1,"deep":-.2,"symmetric":-.02,"tilt":z[:,None,None]+.25*x,
-             "crest":z[:,None,None]-.03*np.exp(-((x-.05)/.015)**2)}[kind]+np.zeros_like(x)
+        h = clearance(x,t,kind)
         w = targets(h,weights,params.band_m,grid.radius_m)[0]
         for j,rotor in enumerate(model.geometry.rotor_ids):
             for c,k in enumerate(("T_N","Q_Nm")):
                 low,high = getattr(air,k)[j],getattr(water,k)[j]
                 load = low+w[:-1,j,c]*(high-low)
                 yield dict(case=kind,rpm=rpm,count=count,index=index,rotor=rotor,channel=k,
+                    disk48=low+disks[0][j,c]*(high-low),disk192=low+disks[1][j,c]*(high-low),
                     contact_s=(h[:-1,j].min(-1)<0).sum()*.0005,mean=load.mean(),impulse=load.sum()*.0005)
 
 
@@ -39,7 +53,7 @@ def run():
     for seed in (15,17):
         model = controlled(seed)
         surface = model.wet_step.water.surface
-        _,h = native(next((ROOT/"R05").glob(f"{WAVE}-{seed}-hub*nominal*True")))
+        _,h = native(baseline(WAVE,seed))
         t = h["t"]
         rotation = np.array([rotation_WB(q) for q in h["quaternion_wxyz"]])
         axes = rotation@model.wet_step.grid.axis_B.T

@@ -1,5 +1,7 @@
 """R09. Native interval integrals, independent geometric release and contact ledgers."""
+import ast
 import csv
+from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 
@@ -96,9 +98,25 @@ def run():
         raise ValueError("unexpected R05 cohort")
     with (ROOT/"followup/acceptance/final/R06/events.csv").open() as stream:
         refinement = [row for row in csv.DictReader(stream) if row["surface"]=="soft"]
-    save(output(9)/"soft-refinement.csv",refinement)
+
     with ProcessPoolExecutor(6) as pool:
         rows = list(pool.map(audit,paths))
+    native_exits = defaultdict(list)
+    for tails,_,_ in rows:
+        for tail in tails:
+            if tail["channel"]=="T" and tail["start_s"]>0:
+                native_exits[tail["key"],tail["rotor"]].append(tail["start_s"])
+    for item in refinement:
+        key = item["coarse_key"],item["rotor"]
+        coarse,fine = ast.literal_eval(item["raw"])
+        exits = [e["time_s"] for e in coarse if e["direction"]=="exit"]
+        fine_times = [e["time_s"] for e in fine if e["direction"]=="exit"]
+        item["native_exits"] = native_exits.get(key)
+        item["fine_exits"] = fine_times
+        item["native_match"] = None if key not in native_exits else (
+            len(exits)==len(native_exits[key]) and np.allclose(exits,native_exits[key],rtol=0,atol=1e-12))
+        item["critical"] = item["resolved"]!="True" or item["native_match"] is False
+    save(output(9)/"soft-refinement.csv",refinement)
     for i,name in enumerate(("tails","domain-contributions","windows")):
         save(output(9)/(name+".csv"),[r for pair in rows for r in pair[i]])
 

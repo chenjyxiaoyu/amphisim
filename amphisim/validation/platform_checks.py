@@ -1,5 +1,6 @@
 """Offline platform studies. SI unless a column specifies otherwise."""
 import csv
+import os
 import hashlib
 import json
 from pathlib import Path
@@ -10,7 +11,7 @@ ROOT = Path("runs/shallow-recovery")
 
 
 def output(number):
-    path = ROOT/"platform"/f"R{number:02}"
+    path = ROOT/os.environ.get("AMPHISIM_BATCH","platform-v2")/f"R{number:02}"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -45,3 +46,9 @@ def inflow(relative, axis, rpm, diameter):
 
 def passages(time, rpm, blades):
     return float(np.diff(time) @ ((np.asarray(rpm[:-1])+rpm[1:]) * (blades/120)))
+
+def baseline(scene,seed,drive="nominal"):
+    candidates = list((ROOT/"R05").glob(f"{scene}-{seed}-hub_curve-load_aware-{drive}-0-1000-1--1.0-0.01-True"))
+    if len(candidates)!=1:
+        raise ValueError(f"expected one R05 baseline: {scene}/{seed}/{drive}")
+    return candidates[0]

@@ -2,6 +2,7 @@
 from dataclasses import replace
 import numpy as np
 
+from amphisim.propeller import near_water
 from amphisim.propeller.blade_film import evaluate
 from amphisim.hydrodynamics.added_inertia import Sectional
 from amphisim.hydrodynamics.buoyancy import distributed_terms
@@ -39,7 +40,9 @@ def cycle(model,thickness,drain,inertia,torque,near):
         fraction = np.array([np.clip((.005-h)/.01,0,1)])
         omega = 0. if 600<=k<800 else 500. if 800<=k<1000 else 30.
         air = model.propeller_map.lookup(np.full(4,omega*30/np.pi),"air")
-        correction = .1*air.Q_Nm[:1] if near else np.zeros(1)
+        correction = near_water.evaluate(water.near if near else None,background_clearance_m=h,
+            radius_m=water_radius(model),air_thrust_N=air.T_N[:1],air_torque_Nm=air.Q_Nm[:1],
+            thrust_water_weight=fraction,torque_water_weight=fraction,wet_fraction=fraction).torque_increment_Nm
         raw = evaluate(blade,y,fraction,omega,h,fraction,air.Q_Nm[:1],correction,
                        radius=water_radius(model),band=.005,density=hull.density,dt_s=dt)
         if not 0<=raw.next_wetness[0]<=1:
@@ -62,7 +65,7 @@ def water_radius(model):
     return model.wet_step.grid.radius_m
 
 
-def impact(model,speed,roll,dt):
+def impact(model,speed,roll,dt,initial_wet=False):
     geo = model.displacement
     dry = model.dry_body
     ids = geo.section_ids
@@ -70,8 +73,8 @@ def impact(model,speed,roll,dt):
     film = water.retained
     section = Sectional.build(geo,film.density,model.wet_step.hull.water_area_m2,1.,1.,"ellipsoid")
     zero = np.zeros_like(geo.centers_B)
-    prior = None
-    mass = np.zeros(len(ids))
+    prior = np.zeros(len(ids)) if initial_wet else None
+    mass = film.area_m2*film.density*film.thickness_m if initial_wet else np.zeros(len(ids))
     rows = {(carry,growth):[] for carry in (False,True) for growth in (False,True)}
     for k in range(round(.24/speed/dt)):
         body = pose(.12-speed*k*dt,roll,-speed)
@@ -85,14 +88,18 @@ def impact(model,speed,roll,dt):
                 loads = assemble(buoy,terms,*([retained] if carry else []),added_inertia=added)
                 result = solve(dry,body,loads,dt,advance=False)
                 rows[carry,growth].append(np.r_[loads.force_W[2],result.acceleration_W[2],
-                    terms.force_W[-len(ids):,2].sum(),loads.moment_B])
+                    terms.force_W[-len(ids):,2].sum(),loads.moment_B,wet.fraction.sum(),buoy.force_W[:,2].sum()])
         prior = wet.fraction
     for (carry,growth),values in rows.items():
         data = np.array(values)
-        peak = data[:,0].argmax()
-        yield dict(speed=speed,roll=roll,dt=dt,carry=carry,growth=growth,peak_N=data[peak,0],
+        contact = (data[:,6]>0)&(data[:,6]<len(ids))
+        first,last = np.flatnonzero(contact)[[0,-1]]
+        peak = first+data[first:last+1,0].argmax()
+        yield dict(initial_wet=initial_wet,start_s=first*dt,end_s=(last+1)*dt,
+            contact_impulse_Ns=data[contact,0].sum()*dt,dynamic_Ns=(data[contact,0]-data[contact,7]).sum()*dt,
+            speed=speed,roll=roll,dt=dt,carry=carry,growth=growth,peak_N=data[peak,0],
             peak_s=peak*dt,impulse_Ns=data[:,0].sum()*dt,transport_Ns=data[:,2].sum()*dt,
-            moment_Nms=(data[:,3:].sum(0)*dt).tolist(),virtual_peak_az=data[:,1].max(),
+            moment_Nms=(data[:,3:6].sum(0)*dt).tolist(),virtual_peak_az=data[:,1].max(),
             work_J=-speed*data[:,0].sum()*dt)
 
 
@@ -102,7 +109,7 @@ def run():
     settings += [(a,b,True,True,True) for a,b in ((0,1),(.5,1),(2,1),(1,.5),(1,2))]
     save(output(13)/"film-budget.csv",[row for params in settings for row in cycle(model,*params)])
     save(output(13)/"entry-impulse.csv",[row for v in (.5,1.) for angle in (0,.25)
-         for dt in (.001,.0005,.00025) for row in impact(model,v,angle,dt)])
+         for dt in (.001,.0005,.00025) for wet in (False,True) for row in impact(model,v,angle,dt,wet)])
 
 
 if __name__ == "__main__":
