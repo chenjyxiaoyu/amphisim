@@ -1,18 +1,39 @@
-"""Acceptance rules for the recorded dry-air hover trajectory."""
+"""Scenario acceptance and independent read-only evidence."""
 
 import numpy as np
 
+from amphisim.results.evaluation import evaluate
 from amphisim.results.crossing import detect_crossings
 from amphisim.results.domains import assess_domains, unknown_domains
 from amphisim.results.still_water import assess_still, object_current_limit
 
 
-def assess(history, manifest: dict) -> dict:
+def assess(history, manifest: dict, rules=None) -> dict:
     """Evaluate numeric health and evidence domains without re-running physics."""
-    report = _assess_acceptance(history, manifest)
-    resolved = manifest["resolved_config"]
-    report["domains"] = (assess_domains(history, resolved) if manifest["status"] == "complete" else
-                         unknown_domains(resolved.get("rotor_ids", ()), "incomplete_run"))
+    history = {k:v for k,v in history.items() if k != "step_t"}
+    if rules and set(rules) - {"height_m"}:
+        raise ValueError("unknown mission rule")
+    height = (rules or {}).get("height_m", .025)
+    if not np.isfinite(height) or height <= 0:
+        raise ValueError("height_m must be finite and positive")
+    resolved = manifest.get("resolved_config", {})
+    ids = resolved.get("rotor_ids", manifest.get("rotor_ids", ()))
+    reason = None
+    try:
+        report = _assess_acceptance(history, manifest)
+    except (KeyError, IndexError, ValueError, np.linalg.LinAlgError) as error:
+        reason = f"unavailable: {error}"
+        report = dict(passed=False, checks={}, crossings={}, metrics={}, first_failure=None,
+                      rules_version="incomplete_evidence", warnings=[reason])
+    if manifest.get("status") != "complete":
+        domains = unknown_domains(ids, "incomplete_run")
+    else:
+        try:
+            domains = assess_domains(history, resolved)
+        except (KeyError, ValueError, IndexError) as error:
+            domains = unknown_domains(ids, str(error))
+    report["domains"] = domains
+    report["evaluation"] = evaluate(history, manifest, report, height, reason)
     return report
 
 

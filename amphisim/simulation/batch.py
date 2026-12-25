@@ -70,7 +70,20 @@ def summarize(rows):
     success = counts["success"]
     assessed = success + counts["unstable"]
     total = len(rows)
-    return {"counts": counts, "total": total, "stability_denominator": assessed,
+    evaluations = [row.get("evaluation") for row in rows]
+    axes = {}
+    for axis in ("integrity", "numerical", "physics", "convergence", "mission", "domains"):
+        totals = {}
+        for e in evaluations:
+            status = "unknown"
+            if e and axis == "domains":
+                status = ("outside" if any(d["status"] == "outside" for d in e[axis].values())
+                          else "no_known_exceedance")
+            elif e:
+                status = e[axis]["status"]
+            totals[status] = totals.get(status, 0) + 1
+        axes[axis] = totals
+    return {"evaluations": evaluations, "evaluation_counts": axes, "counts": counts, "total": total, "stability_denominator": assessed,
             "stable_rate": success / assessed if assessed else None,
             "stable_rate_ci95": _wilson(success, assessed),
             "all_trial_success_fraction": success / total if total else None,
@@ -147,7 +160,7 @@ def _run_trial(trial, directory, root, plan, stop_file, cancelled=None):
             if not _matches_trial(meta, trial, plan):
                 return trial.row("program_error", error="resolved trial inputs differ from the batch plan")
             row = trial.row(classify_trial(meta, outcome), status=meta["status"],
-                            stability=outcome.get("stability"), checks=outcome.get("checks"),
+                            evaluation=outcome.get("evaluation"), stability=outcome.get("stability"), checks=outcome.get("checks"),
                             failure=meta.get("failure"), peak_rss_bytes=meta["runtime"]["peak_rss_bytes"])
             if row["outcome"] in {"io_error", "program_error"}:
                 return row
@@ -175,6 +188,7 @@ def _committed(directory, trial, plan):
         raise ValueError(f"trial metadata disagrees with plan: {trial.name}")
     if meta["status"] == "complete":
         archive = open_archive(path)
+        row["evaluation"] = archive.assessment["evaluation"]
         if classify_trial(archive.config, archive.assessment) != row["outcome"]:
             raise ValueError(f"trial outcome disagrees with archive: {trial.name}")
     if row["outcome"] in {"io_error", "program_error", "incomplete"}:

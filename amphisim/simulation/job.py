@@ -187,6 +187,7 @@ def _run_and_publish(model, checkpoint, directory, scratch, summary, cancelled, 
         meta["status"] = "cancelled" if isinstance(error, ArchiveCancelled) else "failed"
         meta["failure"] = {"phase": "archive", "message": str(error), "error_type": type(error).__name__}
         if report is not None and not report["passed"] and meta["status"] != "cancelled":
+            report["evaluation"] = assess({}, meta)["evaluation"]
             report["archive_failure"] = meta["failure"]
         else:
             report = assess({}, meta)

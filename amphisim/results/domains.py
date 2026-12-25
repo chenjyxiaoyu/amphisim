@@ -79,6 +79,9 @@ def summarize_rule(t, rotor_ids, thrust, torque, events, *, outside=None, active
     union = summarize(union_active, union_known, union_hit, valid, hit, loads)
     if union["status"] == "known" and missed.any():
         union["reason"] = "partial_coverage"
+    if union_hit.any():
+        i = int(union_hit.argmax())
+        union["first_outside"] = dict(time_s=float(t[i]), step=i, rotor=rotor_ids[int(hit[i].argmax())])
     rotors = {}
     for col, rotor in enumerate(rotor_ids):
         rotors[rotor] = summarize(active[:, col], valid[:, col], hit[:, col], valid[:, col], hit[:, col],

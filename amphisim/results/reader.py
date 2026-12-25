@@ -9,6 +9,8 @@ from zipfile import BadZipFile
 
 import numpy as np
 
+from amphisim.results.assessment import assess
+from amphisim.results.evaluation import history_support
 from amphisim.results.domains import unknown_domains
 from amphisim.results.inventory import validate_inventory
 from amphisim.results.schema import AUXILIARY_FIELDS, WAKE_FIELDS, fields_for
@@ -123,6 +125,18 @@ def _validate_history(file, meta, *, retain):
     return arrays
 
 
+def _archive(config, history, assessment, wake=None):
+    level = config.get("recording_level", "full")
+    if "evaluation" not in assessment:
+        fields = config["manifest"].get("history", {}).get("fields", {})
+        native = {k:v for k,v in history.items() if k in fields}
+        evaluation = assess(native, config)["evaluation"]
+        evaluation["reconstructed"] = True
+        assessment["evaluation"] = evaluation
+    assessment["evaluation"]["native_history"] = history_support(level)
+    return Archive(config, history, assessment, wake)
+
+
 def open_archive(path: str | Path) -> Archive:
     """Read a completed archive, rejecting incomplete or inconsistent data."""
     directory = Path(path)
@@ -145,14 +159,14 @@ def open_archive(path: str | Path) -> Archive:
         if level == "summary":
             if (directory / "history.npz").exists() or "history" in config["manifest"]:
                 raise ValueError("summary contains undeclared history")
-            return Archive(config, MappingProxyType({}), assessment)
+            return _archive(config, MappingProxyType({}), assessment)
         history = read_history(directory / "history.npz", config)
         dynamic = config["resolved_config"].get("wake_clock", {}).get("active", False)
         if level == "full" and (dynamic or "wake_grid" in config):
             wake = _read_wake_grid(directory, config, history)
         else:
             wake = None
-        return Archive(config, history, assessment, wake)
+        return _archive(config, history, assessment, wake)
     except (OSError, KeyError, TypeError, ValueError, EOFError, BadZipFile) as error:
         raise ValueError(f"invalid archive {directory}: {error}") from error
 
