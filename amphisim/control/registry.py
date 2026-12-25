@@ -38,6 +38,7 @@ def counter(value):
 class Registration:
     version: int
     state_version: int
+    state_type: type
     validate_parameters: Callable
     factory: Callable
     encode: Callable
@@ -46,21 +47,18 @@ class Registration:
 
 LEGACY_MODES = frozenset({"pid", "load_aware"})
 RESEARCH_CONTROLLERS = MappingProxyType({
-    "hold_example": Registration(1, 1, empty_parameters, lambda nominal, params: HoldExample(),
+    "hold_example": Registration(1, 1, int, empty_parameters, lambda nominal, params: HoldExample(),
                                  counter, counter),
 })
 
 
-def research_registration(scenario):
-    mode = scenario["control_mode"]
+def research_registration(mode, version, parameters):
     registration = RESEARCH_CONTROLLERS.get(mode)
     if registration is None:
         raise ValueError(f"unknown research control_mode {mode!r}")
-    if scenario.get("controller_version", registration.version) != registration.version:
+    if version is not None and (type(version) is not int or version != registration.version):
         raise ValueError(f"unsupported controller_version for {mode!r}")
-    registration.validate_parameters(scenario.get("controller_params", {}))
-    if scenario["observation_mode"] != "limited":
-        raise ValueError("research_v1 requires limited observations")
+    registration.validate_parameters(parameters)
     return registration
 
 
@@ -71,26 +69,31 @@ class BoundController:
     registration: Registration
     algorithm: Controller
 
+    def _encode(self, state):
+        if type(state) is not self.registration.state_type:
+            raise ValueError("unexpected controller state type")
+        return self.registration.encode(state)
+
     def initial_state(self, initial_duty, start_s):
         if not isfinite(start_s) or start_s < 0:
             raise ValueError("invalid controller start time")
         candidate = self.algorithm.initial_state(duty_vector(initial_duty), start_s)
-        self.registration.encode(candidate)
+        self._encode(candidate)
         return candidate
 
     def compute(self, frame: ControlFrame, state: object) -> Decision:
         if type(frame) is not ControlFrame:
             raise ValueError("controller requires a restricted ControlFrame")
-        self.registration.encode(state)
+        self._encode(state)
         decision = self.algorithm.compute(frame, state)
         if type(decision) is not Decision:
             raise ValueError("controller must return a Decision")
-        self.registration.encode(decision.next_state)
+        self._encode(decision.next_state)
         return decision
 
     def encode_state(self, state):
         return {"control_mode": self.mode, "controller_version": self.registration.version,
-                "state_version": self.registration.state_version, "state": self.registration.encode(state)}
+                "state_version": self.registration.state_version, "state": self._encode(state)}
 
     def decode_state(self, payload):
         if not isinstance(payload, dict) or set(payload) != {
@@ -101,4 +104,6 @@ class BoundController:
                                   ("state_version", self.registration.state_version))
         ):
             raise ValueError("incompatible controller state envelope")
-        return self.registration.decode(payload["state"])
+        state = self.registration.decode(payload["state"])
+        self._encode(state)
+        return state

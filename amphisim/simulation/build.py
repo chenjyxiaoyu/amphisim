@@ -24,7 +24,7 @@ from amphisim.control.command import AirCommand, AirCommandMap, PriorityCommandM
 from amphisim.control.attitude_priority import AttitudePriority
 from amphisim.control.controller import AirPID
 from amphisim.control.registry import BoundController, research_registration
-from amphisim.nominal import freeze_nominal
+from amphisim.nominal import build_nominal, freeze_nominal
 from amphisim.control.load_aware import RotorLoadEstimator
 from amphisim.control.clocks import ClockSensor
 from amphisim.control.observations import LimitedSensor, Observation, sample_ideal
@@ -305,6 +305,11 @@ def prepare_scenario(resources, scenario_id, cli_options, overrides, *, plant_tr
     return prepare(config, resources, plant_trial=plant_trial, **options)
 
 
+def _validate_resource_root(config, resources):
+    if resources == "" or Path(resources).resolve() != config.resource_root:
+        raise ValueError("resource root must match the root used to resolve the scenario")
+
+
 def _load_nominal_map(config, snapshot):
     kind = snapshot["effective_models"]["static_map"]
     loader = load_rebuilt if kind == "bemt_residual_v1" else load_reference_calibration
@@ -316,18 +321,23 @@ def _load_nominal_map(config, snapshot):
 
 def prepare_control(config: ResolvedConfig, resources: str | Path) -> BoundController:
     """Assemble the C02 research controller without constructing a physical object."""
-    if resources == "" or Path(resources).resolve() != config.resource_root:
-        raise ValueError("resource root must match the root used to resolve the scenario")
+    _validate_resource_root(config, resources)
     snapshot = config.snapshot()
     scenario = snapshot["scenario"]
     if scenario.get("control_protocol") != "research_v1":
         raise ValueError("independent controller assembly requires research_v1")
-    registration = research_registration(scenario)
+    if scenario["observation_mode"] != "limited":
+        raise ValueError("research_v1 requires limited observations")
+    params = scenario.get("controller_params", {})
+    registration = research_registration(scenario["control_mode"], scenario.get("controller_version"), params)
     if snapshot["effective_models"]["static_map"] not in {"tabulated", "bemt_residual_v1"}:
         raise ValueError("research controller requires a reversible static table")
+    timing = scenario["timing"]
+    FixedClock.from_periods(timing["dt_s"], timing["duration_s"], timing["dt_s"],
+                            timing.get("control_period_s"))
     propeller_map, _ = _load_nominal_map(config, snapshot)
     nominal = freeze_nominal(snapshot, propeller_map)
-    algorithm = registration.factory(nominal, scenario.get("controller_params", {}))
+    algorithm = registration.factory(build_nominal(nominal.export()), params)
     return BoundController(scenario["control_mode"], nominal, registration, algorithm)
 
 
@@ -345,8 +355,7 @@ def prepare(
     shallow_channels: tuple[dict, dict] | None = None,
 ) -> PreparedModel:
     """Bind stateless implementations to constants. Each run owns its mutable state."""
-    if resources == "" or Path(resources).resolve() != config.resource_root:
-        raise ValueError("resource root must match the root used to resolve the scenario")
+    _validate_resource_root(config, resources)
     snapshot = config.snapshot()
     scenario_id = snapshot["scenario_id"]
     if experiment_name is not None and (

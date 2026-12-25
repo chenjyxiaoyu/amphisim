@@ -10,6 +10,7 @@ import numpy as np
 from amphisim.configuration import ScenarioResolver
 from amphisim.core.control_port import ControlFrame, Decision, Stamp
 from amphisim.core.types import BodyState, Reference
+from amphisim.nominal import build_nominal
 from amphisim.simulation.build import prepare, prepare_control
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,6 +59,13 @@ class ControlPortTests(unittest.TestCase):
         duty = np.array([.1, .2, .3, .4])
         position = np.zeros(3)
         candidate = replace(frame(duty), body=replace(frame().body, position_W=position))
+        timestamp = np.array(.01)
+        yaw = np.array(0.)
+        sample = replace(candidate, now_s=timestamp, body_time=Stamp(timestamp, timestamp),
+                         reference=Reference(timestamp, [0, 0, 1], [0, 0, 0], yaw))
+        timestamp[()] = 10.
+        yaw[()] = 2.
+        self.assertEqual((sample.now_s, sample.body_time.arrived_s, sample.reference.yaw_rad), (.01, .01, 0.))
         result = Decision(duty, 0)
         duty[:] = 0.
         position[:] = 1.
@@ -73,7 +81,7 @@ class ControlPortTests(unittest.TestCase):
         for changes in [
             {"shaft_speed_radps": [1, 2]}, {"shaft_speed_radps": [1, 2, 3, np.nan]},
             {"held_since_s": .02}, {"shaft_time": Stamp(.009, .02)},
-            {"period_s": 0.}, {"wet_switch": (True,) * 3},
+            {"period_s": 0.}, {"wet_switch": (True,) * 3}, {"wet_switch": None},
             {"held_duty": [0., 0., 0., 1.1]},
         ]:
             with self.subTest(changes=changes), self.assertRaises(ValueError):
@@ -89,13 +97,18 @@ class ControlPortTests(unittest.TestCase):
 
     def test_object_variants_and_allowed_measurement_positive_control(self):
         class ShaftProbe:
+            def __init__(self, nominal):
+                self.nominal = build_nominal(nominal.export())
+
             def compute(self, observation, state):
-                return Decision(observation.shaft_speed_radps / 1000., state + 1)
+                voltage = self.nominal.powertrain.battery.open_circuit_voltage_V
+                speed = observation.shaft_speed_radps
+                return Decision(speed / (100 * voltage), state + 1)
 
         resolver = ScenarioResolver(ROOT)
         research = resolver.resolve("still_exit", overrides=RESEARCH)
         first = prepare_control(research, ROOT)
-        probe = replace(first, algorithm=ShaftProbe())
+        probe = replace(first, algorithm=ShaftProbe(first.nominal))
         baseline = prepare(resolver.resolve("still_exit"), ROOT)
         variants = [
             ({}, {"factor": "open_circuit_voltage_V", "multiplier": .9}),
@@ -120,11 +133,17 @@ class ControlPortTests(unittest.TestCase):
                 next_control = prepare_control(
                     resolver.resolve("still_exit", overrides=RESEARCH | overrides), ROOT)
                 self.assertEqual(first.nominal.sha256, next_control.nominal.sha256)
-                after = replace(next_control, algorithm=ShaftProbe()).compute(frame(), 0)
+                after = replace(next_control, algorithm=ShaftProbe(next_control.nominal)).compute(frame(), 0)
                 np.testing.assert_array_equal(after.duty, probe.compute(frame(), 0).duty)
                 self.assertEqual(after.next_state, 1)
         changed = replace(frame(), shaft_speed_radps=[400, 300, 200, 100])
-        np.testing.assert_array_equal(probe.compute(changed, 0).duty, [.4, .3, .2, .1])
+        np.testing.assert_array_equal(probe.compute(changed, 0).duty, probe.compute(frame(), 0).duty[::-1])
+        self.assertFalse(np.array_equal(probe.compute(changed, 0).duty, probe.compute(frame(), 0).duty))
+        nominal = build_nominal(first.nominal.export())
+        self.assertEqual(nominal.propeller.source_sha256, baseline.propeller_map.source_sha256)
+        self.assertAlmostEqual(nominal.powertrain.battery.open_circuit_voltage_V,
+                               baseline.powertrain.battery.open_circuit_voltage_V)
+        self.assertGreater(nominal.hydrostatics(replace(frame().body, position_W=[0, 0, -.1]))[0], 0.)
         self.assertEqual(json.loads(json.dumps(first.encode_state(0))), first.encode_state(0))
 
     def test_invalid_vehicle_order_is_rejected_at_resolution(self):

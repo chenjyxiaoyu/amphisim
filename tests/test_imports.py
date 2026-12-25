@@ -3,6 +3,7 @@
 import ast
 from importlib.util import resolve_name
 from pathlib import Path
+import sys
 import unittest
 
 PACKAGE = Path(__file__).resolve().parents[1] / "amphisim"
@@ -44,6 +45,12 @@ class ImportTests(unittest.TestCase):
                 allowed = {"configuration", "core", "calibration", "nominal"} | PHYSICS
             if layer in PHYSICS:
                 allowed = {layer, "core", "vehicle"}
+            if name == "amphisim.simulation.step":
+                allowed = {"simulation", "core"} | PHYSICS
+            if layer == "core":
+                for target in imports:
+                    root = target.split(".")[0]
+                    self.assertIn(root, sys.stdlib_module_names | {"amphisim", "numpy"}, target)
             edges = {target for target in imports if target in modules and target != name}
             graph[name] = edges
             if allowed is not None:

@@ -139,12 +139,17 @@ class ScenarioResolver:
             if "observation_mode" not in patch and "control_protocol" not in base:
                 merge(scenario, {"observation_mode": "limited"}, sources, "research_v1", "scenario")
             try:
-                research_registration(scenario)
+                if scenario["observation_mode"] != "limited":
+                    raise ValueError("research_v1 requires limited observations")
+                research_registration(scenario["control_mode"], scenario.get("controller_version"),
+                                      scenario.get("controller_params", {}))
+                if scenario.get("nominal_water_uncertainty_m", 0) < 0:
+                    raise ValueError("nominal_water_uncertainty_m must be nonnegative")
             except ValueError as error:
                 fail("scenario.control_mode", str(error))
         elif scenario["control_mode"] not in LEGACY_MODES:
             fail("scenario.control_mode", "expected a legacy control ID or explicit research_v1")
-        elif {"controller_params", "controller_version"} & scenario.keys():
+        elif {"controller_params", "controller_version", "nominal_water_uncertainty_m"} & scenario.keys():
             fail("scenario.control_mode", "controller settings require research_v1")
         if scenario["control_mode"] == "load_aware":
             if patch.get("observation_mode", "limited") != "limited":

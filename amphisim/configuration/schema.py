@@ -43,6 +43,7 @@ SCENARIO = {
     "control_protocol?": "scenario_v1 research_v1",
     "controller_version?": int,
     "controller_params?": dict,
+    "nominal_water_uncertainty_m?": NUMBER,
     "contact_model?": "hub_curve disk_shallow",
     "shallow_recovery?": {"law": "power smoothstep", **numbers("depth_ratio shallow_factor exponent?")},
     "observation_mode": "ideal limited",

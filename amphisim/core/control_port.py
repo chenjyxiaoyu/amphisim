@@ -9,7 +9,21 @@ from numpy.typing import ArrayLike
 from .types import BodyState, Reference, constant_array
 
 
+def _time(value, name):
+    if np.ndim(value) != 0 or np.iscomplexobj(value):
+        raise ValueError(f"{name}: expected a finite real scalar")
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError(f"{name}: expected a finite real scalar") from error
+    if not isfinite(result):
+        raise ValueError(f"{name}: expected a finite real scalar")
+    return result
+
+
 def vector(value: ArrayLike, size: int, name: str):
+    if np.iscomplexobj(value):
+        raise ValueError(f"{name}: expected real values")
     result = constant_array(value)
     if result.shape != (size,) or not np.isfinite(result).all():
         raise ValueError(f"{name}: expected {size} finite values")
@@ -24,7 +38,9 @@ def duty_vector(value: ArrayLike):
 
 
 def _switches(value):
-    if len(value) != 4 or any(type(bit) not in (bool, np.bool_) for bit in value):
+    if not isinstance(value, (list, tuple, np.ndarray)) or np.shape(value) != (4,) or any(
+        type(bit) not in (bool, np.bool_) for bit in value
+    ):
         raise ValueError("wet switch: expected four boolean values")
     return tuple(map(bool, value))
 
@@ -35,9 +51,9 @@ class Stamp:
     arrived_s: float
 
     def __post_init__(self):
-        if not all(map(isfinite, (self.sampled_s, self.arrived_s))) or not (
-            0 <= self.sampled_s <= self.arrived_s
-        ):
+        for field in ("sampled_s", "arrived_s"):
+            object.__setattr__(self, field, _time(getattr(self, field), field))
+        if not 0 <= self.sampled_s <= self.arrived_s:
             raise ValueError("measurement time: require 0 <= sampled_s <= arrived_s")
 
 
@@ -57,12 +73,19 @@ class ControlFrame:
     switch_runs: tuple[tuple[tuple[bool, ...], int], ...]
 
     def __post_init__(self):
-        if not all(map(isfinite, (self.now_s, self.period_s, self.held_since_s))) or not (
-            self.period_s > 0 and 0 <= self.held_since_s <= self.now_s
-        ):
+        for field in ("now_s", "period_s", "held_since_s"):
+            object.__setattr__(self, field, _time(getattr(self, field), field))
+        if not (self.period_s > 0 and 0 <= self.held_since_s <= self.now_s):
             raise ValueError("invalid frame time, control period or held command time")
-        if type(self.reference) is not Reference or self.reference.t_s != self.now_s:
+        if type(self.reference) is not Reference:
+            raise ValueError("expected a current Reference")
+        reference = self.reference
+        time = _time(reference.t_s, "reference time")
+        if time != self.now_s:
             raise ValueError("reference must describe the current frame time")
+        object.__setattr__(self, "reference", Reference(
+            time, reference.position_W, reference.velocity_W, _time(reference.yaw_rad, "reference yaw"),
+        ))
         if type(self.body) is not BodyState:
             raise ValueError("expected a body measurement")
         for stamp in (self.body_time, self.shaft_time, self.switch_time):
@@ -80,7 +103,10 @@ class ControlFrame:
         if np.any(shaft < 0):
             raise ValueError("shaft speed must be nonnegative")
         switches = _switches(self.wet_switch)
-        runs = tuple((_switches(bits), count) for bits, count in self.switch_runs)
+        try:
+            runs = tuple((_switches(bits), count) for bits, count in self.switch_runs)
+        except (TypeError, ValueError) as error:
+            raise ValueError("expected switch runs with four switches and a length") from error
         if any(type(count) is not int or count <= 0 for _, count in runs):
             raise ValueError("switch run length must be a positive integer")
         if runs and runs[-1][0] != switches:
@@ -93,9 +119,28 @@ class ControlFrame:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class ControlDiagnostics:
+    """Optional requested/allocated [T, Mx, My, Mz] and per-rotor targets."""
+
+    requested_wrench: ArrayLike | None = None
+    allocated_wrench: ArrayLike | None = None
+    target_thrust_N: ArrayLike | None = None
+    target_speed_radps: ArrayLike | None = None
+
+    def __post_init__(self):
+        for field in ("requested_wrench", "allocated_wrench", "target_thrust_N", "target_speed_radps"):
+            value = getattr(self, field)
+            if value is not None:
+                object.__setattr__(self, field, vector(value, 4, field))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class Decision:
     duty: ArrayLike
     next_state: object
+    diagnostics: ControlDiagnostics | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "duty", duty_vector(self.duty))
+        if self.diagnostics is not None and type(self.diagnostics) is not ControlDiagnostics:
+            raise ValueError("invalid control diagnostics")
