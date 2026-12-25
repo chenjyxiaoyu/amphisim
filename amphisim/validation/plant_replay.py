@@ -3,15 +3,14 @@
 import json
 from pathlib import Path
 
-import numpy as np
-
 from amphisim.configuration.resolve import ResolvedConfig
 from amphisim.propeller.transition import DirectionalMemory
+from amphisim.results.comparison import replay_difference
 from amphisim.results.replay_inputs import PLANT_FIELDS
 from amphisim.simulation.build import prepare
 from amphisim.simulation.checkpoint import decode_checkpoint
 from amphisim.simulation.run import _sample_row
-from amphisim.simulation.step import Workspace, step
+from amphisim.simulation.step import Workspace, bind_plant_step
 
 
 def replay_plant(resources, start, checkpoint, history):
@@ -25,10 +24,11 @@ def replay_plant(resources, start, checkpoint, history):
         raise ValueError("physical identity or rotor order mismatch")
     state = decode_checkpoint(checkpoint, physical_only=True).state
     workspace = Workspace()
+    replay_step = bind_plant_step(model)
     for index, duty in enumerate(history["duty"]):
         try:
-            view, candidate = step(model, state, None, workspace,
-                                   advance=index < model.clock.intervals, issued_duty=duty)
+            view, candidate = replay_step(state, None, workspace,
+                                          advance=index < model.clock.intervals, issued_duty=duty)
         except (ValueError, RuntimeError, FloatingPointError) as error:
             return {"passed": False, "valid_prefix": index, "step": index,
                     "time_s": model.clock.time_s(index), "channel": getattr(error, "channel", "plant"),
@@ -36,8 +36,12 @@ def replay_plant(resources, start, checkpoint, history):
         row, _ = _sample_row(view)
         for key in PLANT_FIELDS:
             expected, actual = history[key][index], row[key]
-            if not np.array_equal(expected, actual):
-                return {"passed": False, "valid_prefix": index, "step": index, "time_s": view.t_s,
-                        "channel": key, "max_abs_error": float(np.max(abs(expected - actual)))}
+            difference = replay_difference(
+                expected, actual, quaternion=key == "quaternion_wxyz",
+                rotor_ids=model.geometry.rotor_ids if key in {"rpm", "T", "Q", "I"} else (),
+            )
+            if difference is not None:
+                return {"passed": False, "kind": "numerical_difference", "valid_prefix": index,
+                        "step": index, "time_s": view.t_s, "channel": key, **difference}
         state = candidate
     return {"passed": True, "valid_prefix": len(history["t"])}

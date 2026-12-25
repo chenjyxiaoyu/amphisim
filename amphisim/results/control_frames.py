@@ -2,6 +2,8 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from hashlib import sha256
+import json
 from pathlib import Path
 
 import numpy as np
@@ -84,17 +86,44 @@ def frame_at(data: Mapping, index: int, period: float, duty, since: float) -> Co
     )
 
 
+def verified_nominal(start):
+    payload = json.dumps(start["nominal"], sort_keys=True, allow_nan=False, separators=(",", ":"))
+    order = tuple(rotor["id"] for rotor in start["nominal"]["rotors"])
+    identity = start["identity"]
+    if list(order) != identity["rotor_ids"] or sha256(payload.encode()).hexdigest() != identity["nominal_sha256"]:
+        raise ValueError("nominal resource or rotor identity mismatch")
+    return order, payload
+
+
+class ReplayInputDifference(ValueError):
+    def __init__(self, step, time_s, channel, prefix, expected, actual):
+        super().__init__(f"{channel} differs from the recorded schedule")
+        self.detail = dict(step=int(step), time_s=float(time_s), channel=channel,
+                           valid_prefix=prefix, expected=np.asarray(expected).tolist(),
+                           actual=np.asarray(actual).tolist())
+
+
 def check_frame_index(data, history, start):
     """Associate recorded decisions with existing history without copying the trajectory."""
     first = start["initial"]["step"]
     steps = data["step"]
     rows = steps - first
-    if (not np.array_equal(rows, np.flatnonzero(history["control_updated"]))
-            or not np.array_equal(data["time_s"], history["t"][rows])
-            or not np.array_equal(data["interval"], history["control_has_interval"][rows])
-            or not np.array_equal(data["sampled_s"], history["measurement_sampled_s"][rows])
-            or not np.array_equal(data["arrived_s"], history["measurement_arrived_s"][rows])):
-        raise ValueError("decision index, interval or measurement stamps differ from the recorded schedule")
+    expected_rows = np.flatnonzero(history["control_updated"])
+    if not np.array_equal(rows, expected_rows):
+        prefix = next((i for i, (actual, expected) in enumerate(zip(rows, expected_rows))
+                       if actual != expected), min(len(rows), len(expected_rows)))
+        expected = expected_rows[prefix] + first if prefix < len(expected_rows) else None
+        actual = steps[prefix] if prefix < len(steps) else None
+        k = min(i for i in (expected, actual) if i is not None)
+        raise ReplayInputDifference(k, k * start["dt_s"], "decision_index", prefix, expected, actual)
+    for key, field in (("time_s", "t"), ("interval", "control_has_interval"),
+                       ("sampled_s", "measurement_sampled_s"), ("arrived_s", "measurement_arrived_s")):
+        actual, expected = data[key], history[field][rows]
+        different = np.flatnonzero(np.any(actual != expected, axis=1) if actual.ndim == 2 else actual != expected)
+        if different.size:
+            index = int(different[0])
+            k = steps[index]
+            raise ReplayInputDifference(k, k * start["dt_s"], key, index, expected[index], actual[index])
     if (np.any(data["sampled_s"] < 0) or np.any(data["arrived_s"] < data["sampled_s"])
             or np.any(data["arrived_s"] > data["time_s"][:, None])
             or np.any(np.diff(data["sampled_s"], axis=0) < 0)):

@@ -1,6 +1,7 @@
 """Evaluate a physics sample and construct its validated next-state candidate."""
 
 from dataclasses import dataclass, replace, field
+from functools import partial
 from math import tau
 
 import numpy as np
@@ -86,7 +87,20 @@ def _validate_body(body: BodyState, index: int, time_s: float, channel: str) -> 
         raise StepError(index, time_s, channel, float(norm_error))
 
 
-def step(
+def bind_plant_step(model):
+    """Validate a replay binding once, before evaluating any samples."""
+    if (model.physical_digest is None or model.control is not None
+            or model.legacy_policy is not None or model.sensor is not None):
+        raise ValueError("issued duty replay requires a physical-only binding")
+    return partial(_step, model)
+
+
+def step(model, state: RunState, reference: Reference | None, workspace: Workspace, *, advance: bool):
+    """Evaluate a normal closed-loop or prescribed sample."""
+    return _step(model, state, reference, workspace, advance=advance)
+
+
+def _step(
     model, state: RunState, reference: Reference | None, workspace: Workspace, *,
     advance: bool, issued_duty=None,
 ) -> tuple[StepView, RunState]:
@@ -152,8 +166,6 @@ def step(
                            wet_loads.detection_clearance if wet else np.ones(4),
                            wet_detection, float(buoyancy.force_W[:, 2].sum()) if wet else 0., extra_mass)
     else:
-        if model.control is not None or model.legacy_policy is not None or model.sensor is not None:
-            raise ValueError("issued duty replay requires a physical-only binding")
         control = ScheduledCommand(duty_vector(issued_duty), state.sensor, None, None, (), "fixed", False)
     duty = state.duty if control.duty is state.duty else constant_array(control.duty)
     electrical = advance_motor(

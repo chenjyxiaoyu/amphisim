@@ -43,3 +43,40 @@ def difference_window(index: int, **sources):
         }
     return {"sample_index": index, "channel": channel, "requested_indices": list(range(start, stop)),
             "streams": windows}
+
+
+def replay_difference(expected, actual, *, rotor_ids=(), quaternion=False):
+    """Describe the first differing component using the C05 equivalence tolerances."""
+    expected, actual = np.asarray(expected), np.asarray(actual)
+    if quaternion and np.dot(expected, actual) < 0:
+        actual = -actual
+    mismatch = np.flatnonzero(~np.isclose(expected, actual, atol=1e-12, rtol=1e-12))
+    if not mismatch.size:
+        return None
+    index = int(mismatch[0])
+    return {
+        "component": index, "rotor_id": rotor_ids[index] if rotor_ids else None,
+        "expected": float(expected.flat[index]), "actual": float(actual.flat[index]),
+        "max_abs_error": float(np.max(abs(expected - actual))),
+    }
+
+
+
+def diagnostic_difference(expected, actual, path="diagnostics"):
+    """Compare a terminal diagnostic tree, keeping discrete fields exact."""
+    if isinstance(expected, dict) and isinstance(actual, dict) and expected.keys() == actual.keys():
+        children = ((f"{path}.{key}", expected[key], actual[key]) for key in expected)
+    elif isinstance(expected, list) and isinstance(actual, list) and len(expected) == len(actual):
+        children = ((f"{path}[{i}]", a, b) for i, (a, b) in enumerate(zip(expected, actual, strict=True)))
+    else:
+        if type(expected) is float and type(actual) is float:
+            values = replay_difference(expected, actual)
+            return None if values is None else {"field": path, **values}
+        if type(expected) is type(actual) and expected == actual:
+            return None
+        return {"field": path, "expected": expected, "actual": actual}
+    for key, a, b in children:
+        difference = diagnostic_difference(a, b, key)
+        if difference is not None:
+            return difference
+    return None

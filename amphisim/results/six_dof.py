@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Mapping
 import csv
+from hashlib import file_digest
 import json
 from math import isfinite
 import os
@@ -133,9 +134,13 @@ def write_archive(
             replay_files = ("control_frames.npz", "control_start.json", "control_terminal.json",
                             "plant_start.json", "initial_checkpoint.json")
             sizes = {name: (staging / name).stat().st_size for name in replay_files if (staging / name).is_file()}
+            hashes = {}
+            for name in sizes:
+                with (staging / name).open("rb") as stream:
+                    hashes[name] = file_digest(stream, "sha256").hexdigest()
             count = len(control_frames["step"])
             config["replay_input"] = {
-                "version": 1, "files": sizes, "bytes": sum(sizes.values()), "decisions": count,
+                "version": 1, "files": sizes, "sha256": hashes, "bytes": sum(sizes.values()), "decisions": count,
                 "frame_bytes_per_decision": sizes["control_frames.npz"] / count if count else None,
                 "write_ns": perf_counter_ns() - replay_started,
             }

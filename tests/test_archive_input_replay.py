@@ -68,7 +68,10 @@ class ReplayTests(unittest.TestCase):
             self.assertTrue(verify(full, "plant", resources=ROOT)["passed"])
             frames.write_bytes(original)
             replace_column(frames, lambda fields: fields["sampled_s"].__setitem__((0, 0), .001))
-            self.assertIn("stamps", verify(full, "control")["reason"])
+            self.assertEqual(verify(full, "control")["channel"], "sampled_s")
+            frames.write_bytes(original)
+            replace_column(frames, lambda fields: fields["reference"].__setitem__((0, 6), .001))
+            self.assertIn("digest mismatch", verify(full, "control")["reason"])
             frames.write_bytes(original)
             path = full / "plant_start.json"
             original_start = path.read_text(encoding="utf-8")

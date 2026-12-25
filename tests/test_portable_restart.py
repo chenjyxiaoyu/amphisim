@@ -45,11 +45,13 @@ class PortableRestartTests(unittest.TestCase):
         config = ScenarioResolver(root).resolve("spectrum_coupled_exit", overrides={
             "control_protocol": "research_v1",
             "timing": {"duration_s": .012},
+            "model_versions": {"wake_period_s": .006},
             "reference": {"reference_start_s": .001, "reference_duration_s": .011, "target_z_m": -.3999},
         })
         model = bind_clocks(prepare(config, root), ClockSensor(
             imu=500, rpm=500, switch=1000, delay_s=.002, max_age_s=.008, noise=True,
         ))
+        self.assertEqual(model.clock.wake_stride, 6)
         baseline = simulate(model)
         self.assertEqual(baseline.status, "complete", baseline.report.failure)
         with TemporaryDirectory() as directory:
@@ -67,3 +69,18 @@ class PortableRestartTests(unittest.TestCase):
                         np.testing.assert_array_equal(resumed.history[key], baseline.history[key][boundary:], err_msg=key)
                     with self.assertRaisesRegex(ValueError, "digest"):
                         simulate(bind_clocks(prepare(config, root), ClockSensor(delay_s=.001, rpm=500)), resume=loaded)
+
+    def test_modified_algorithm_or_nominal_identity_rejected(self):
+        root = Path(__file__).resolve().parents[1]
+        resolver = ScenarioResolver(root)
+        base = {"control_protocol": "research_v1", "control_mode": "pid"}
+        model = prepare(resolver.resolve("hover", {"duration": .008}, base), root)
+        result = simulate(model, cancelled=lambda: True)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "checkpoint.json"
+            path.write_text(json.dumps(checkpoint_snapshot(result.checkpoint)), encoding="utf-8")
+            loaded = load_checkpoint(path)
+            for patch in ({"control_mode": "hold_example"}, {"nominal_water_uncertainty_m": .123}):
+                changed = prepare(resolver.resolve("hover", {"duration": .008}, base | patch), root)
+                with self.assertRaisesRegex(ValueError, "digest"):
+                    simulate(changed, resume=loaded)
