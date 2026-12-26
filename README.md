@@ -6,9 +6,11 @@ AmphiSim 是一个用 Python 编写的六自由度仿真环境，用于研究四
   <img src="docs/amphisim.gif" width="100%" alt="四旋翼从水下升至空中，右侧同步显示参考高度、实际高度和四个旋翼的推力" />
 </p>
 
-**有限水深波谱中的出水过程** · 左侧为三维回放，右侧为同一份仿真记录绘制的高度和推力。蓝色桨叶表示桨心低于局部水面，橙色表示桨心已到达或高于水面。右上图的虚线是参考高度，实线是实际高度。
+**有限水深波谱中的出水过程（历史回放）** · 左侧为三维回放，右侧为同一份仿真记录绘制的高度和推力。蓝色桨叶表示桨心低于局部水面，橙色表示桨心已到达或高于水面。右上图的虚线是参考高度，实线是实际高度。
 
-[安装与运行](#安装与运行) · [交互回放](#交互回放) · [切换场景](#切换场景) · [参数设置](#参数设置) · [更换电机和螺旋桨](#更换电机和螺旋桨) · [导出图片和视频](#导出图片和视频) · [读取结果](#读取结果) · [批量仿真](#批量仿真) · [常见问题](#常见问题)
+[安装与运行](#安装与运行) · [交互回放](#交互回放) · [切换场景](#切换场景) · [过水模型](#切换过水载荷模型) · [控制器对照](#控制器对照) · [双向回放](#双向回放) · [参数设置](#参数设置) · [更换电机和螺旋桨](#更换电机和螺旋桨) · [导出图片和视频](#导出图片和视频) · [读取结果](#读取结果) · [批量仿真](#批量仿真) · [常见问题](#常见问题)
+
+仓库包含 16 个预设场景。首次体验可先跑[静水出水](#静水出水与入水)，研究控制器时建议用 [`research_v1`](#控制器对照) 统一传感条件。当前桨叶数据来自[空气和水中的静态 BEMT 理论表](data/propeller_reference/README.md)。高速部分浸水时的瞬态载荷、驱动响应及抗扰性能仍需实测验证。
 
 ## 安装与运行
 
@@ -32,7 +34,7 @@ python -m pip install -r requirements.txt
 python -m amphisim.six_dof
 ```
 
-默认读取 [simulation.json](simulation.json)，运行 [spectrum_coupled_exit](configs/scenarios/spectrum_coupled_exit.json)。该场景使用姿态优先控制，启用动态尾流、分布式波浪载荷、分段机体水动力、机体残留水和桨叶水膜模型。
+默认读取 [simulation.json](simulation.json)，运行 [spectrum_coupled_exit](configs/scenarios/spectrum_coupled_exit.json)。该场景沿用原预设控制协议，默认使用 `hub_curve` 桨心曲线模型与 `load_aware` 负载感知姿态优先控制器，启用动态尾流、分布式波浪载荷、分段机体水动力、机体残留水和桨叶水膜模型。
 
 | 仿真时间 | 参考运动 | 回放时可以观察什么 |
 | --- | --- | --- |
@@ -40,7 +42,7 @@ python -m amphisim.six_dof
 | 2–7 s | 参考高度线性升至 +0.4 m | 各桨心穿越水面的先后顺序，以及实际高度与参考高度的偏差 |
 | 7–10 s | 保持 +0.4 m | 高度超调和四桨推力收敛过程 |
 
-这里的 10 秒是模拟时长。计算和写入归档需要额外时间。默认场景的一次完整归档约 **803 MiB**，其中动态尾流网格约占 731 MiB，运行时还需要临时磁盘空间。想先熟悉流程，可以直接运行下方的[静水示例](#切换场景)。
+这里的 10 秒是模拟时长。计算和写入归档需要额外时间。默认场景的一次完整归档约 **803 MiB**，其中动态尾流网格约占 730 MiB，运行时还需要临时磁盘空间。磁盘空间有限时，可先用[摘要模式](#归档与磁盘空间)筛选试次。
 
 结束后，终端会输出一份 JSON。记下 `output_dir`，它指向本次运行独立的归档目录，例如 `runs/json/spectrum_coupled_exit_6hs75vff/`。`status` 为 `complete` 表示仿真已完整结束，`passed` 表示是否满足场景判据。若为 `false`，查看 `checks` 中未满足的项目。
 
@@ -70,13 +72,22 @@ python -m amphisim.interactive
 
 ## 交互回放
 
-**为什么机体还在上升，同一副桨却会再次入水？** 按 `C` 跳到首次穿越，调低 **Speed**，再按 `W` 观察局部水面。下图将默认场景中 3.6–4.9 s 的片段以约四分之一速度播放。
+**为什么机体还在上升，同一副桨却会再次入水？** 按 `C` 跳到首次穿越，调低 **Speed**，再按 `W` 观察局部水面。下图是较早版本的综合波谱场景回放，截取了 3.6–4.9 s，以约四分之一速度播放。
 
 <p align="center">
   <img src="docs/waves.gif" width="92%" alt="四个桨心在局部水面等高图上的位置，以及穿过机体中心的 X 和 Y 方向水面剖面" />
 </p>
 
-左图颜色越浅，局部水面越高。圆点标出四个桨心，右图沿左图的两条虚线取剖面，水平距离用米，高程用厘米。留意 **M2** 的颜色变化。这次记录中，它在约 **4.095 s** 出水，**4.242 s** 再次入水，直到 **4.618 s** 才再次出水。判定依据是各桨心与其下方局部水面的高度差，单看机体中心的 Z 坐标会漏掉这些变化。
+左图颜色越浅，局部水面越高。圆点标出四个桨心，右图显示两条虚线处的水面剖面。桨心与局部水面的高度差决定穿越方向。桨盘边缘可能仍在水中，桨心出水和整盘脱水要分开看。
+
+旧动图中 M2 曾再浸。使用当前默认配置和种子 15 复跑，`assessment.json` 中的 `crossings.local` 给出了下面的桨心穿越时刻。改动控制器、模型、步长或波浪后，请以该次记录为准。
+
+| 旋翼 | 首次出水 (s) | 再浸 (s) | 再次出水 (s) |
+|---|---:|---:|---:|
+| M1 | 3.806 | 3.933 | 4.404 |
+| M2 | 4.234 | — | — |
+| M3 | 4.010 | 4.397 | 4.417 |
+| M4 | 4.330 | — | — |
 
 | 按键或控件 | 操作 |
 | --- | --- |
@@ -111,7 +122,7 @@ python -m amphisim.visualization.replay --run-dir runs/entry01
 | 规则行波、有限水深波谱 | `travel_exit`、`spectrum_exit` |
 | 动态尾流、分布式波浪载荷、分段水动力 | `dynamic_wake_exit`、`distributed_wave_exit`、`sectional_exit` |
 | 机体残留水、桨叶水膜、旋翼过渡载荷与动态尾流耦合 | `hull_film_exit`、`blade_film_exit`、`coupled_exit` |
-| 综合耦合出水，首页动图所用场景 | `spectrum_coupled_exit` |
+| 综合耦合出水，默认 JSON 所选场景 | `spectrum_coupled_exit` |
 
 ### 自定义规则行波
 
@@ -138,6 +149,76 @@ python -m amphisim.six_dof --config travel.json
 
 要自动回放这组结果，将 `replay.json` 的 `output_root` 改成 `runs/travel`。也可以用 `--run-dir` 指定终端打印的 `output_dir`。**切回默认场景时记得同步恢复回放路径。**
 
+## 切换过水载荷模型
+
+在 [simulation.json](simulation.json) 顶层修改 `contact_model`。默认综合波谱场景已经选好 `load_aware`，对比两个模型时只改这一个字段，保持种子、步长和驱动参数一致。下面的 JSON 片段也可以保存为覆盖文件，配合 `--scenario` 和 `--config-overrides` 使用。
+
+```json
+{"contact_model": "disk_shallow"}
+```
+
+| 配置值 | 直接接触载荷依据 | 专属数据 |
+|---|---|---|
+| [`hub_curve`](amphisim/propeller/hub_curve.py)（默认） | 出水按桨心净空、参考转速和 Fr 曲线，入水按通气或等效密度关系 | [出水参考曲线](configs/calibrations/exit_reference_v1.json) |
+| [`disk_shallow`](amphisim/propeller/disk_shallow.py) | 逐盘点计算局部浸深，推力和阻矩分别径向加权，全部点越过干侧软带后清除直接接触记忆 | 恢复深度取桨半径，指数 1，浅浸系数 0.01，均为假设 |
+
+两者共用静态空气和水中 T/Q 表。近水、液膜、尾流仍由场景设置决定。`rotor_transition_model` 继续选择准稳态或耦合过程。纯空中悬停不计算过水载荷。切换接触模型后请启动新试次，检查点要求模型身份一致。
+
+`disk_shallow` 可用 `shallow_recovery` 覆盖恢复函数。默认幂律对应 `{"law":"power","depth_ratio":1.0,"shallow_factor":0.01,"exponent":1.0}`。选 `smoothstep` 时删去 `exponent`。切回 `hub_curve` 时删除整个 `shallow_recovery` 字段。两种恢复函数用于敏感性对照，当前没有实桨浅浸标定。
+
+[查看两种接触模型的预设场景验证及适用范围](docs/contact-model-verification.md)
+
+## 控制器对照
+
+`contact_model` 决定仿真器如何算过水载荷，`control_mode` 选择算法，`control_protocol` 决定控制器的输入和调度方式。
+
+| 用途 | 协议 | 观测与控制 |
+|---|---|---|
+| 复现原场景 | 省略 `control_protocol`，沿用场景预设 | 5 个场景使用 `load_aware` 和受限观测，另外 11 个使用理想观测 PID |
+| 对比算法 | `research_v1` | `pid` 和 `load_aware` 均使用 `limited` 观测，输出 M1–M4 四路电调占空比 |
+
+默认使用 `load_aware` 的场景为 `spectrum_coupled_exit`、`travel_exit`、`attitude_priority_inclined_exit`、`attitude_priority_inverted` 和 `attitude_priority_hover`。历史理想 PID 可使用对象侧载荷信息。比较算法时，两组都要显式选用研究协议，只改 `control_mode` 无法保证观测权限相同。
+
+### 运行一组受限观测试验
+
+将下面内容保存为仓库根目录的 `research.json`。这里选择静水出水、桨盘浅浸模型和负载感知控制器。
+
+```json
+{
+  "control_protocol": "research_v1",
+  "control_mode": "load_aware",
+  "contact_model": "disk_shallow",
+  "recording": {"level": "full", "plots": false}
+}
+```
+
+```bash
+python -m amphisim.six_dof --scenario still_exit \
+  --config-overrides research.json --output-dir runs/research-exit
+```
+
+对照 PID 时，将文件中的 `control_mode` 改成 `pid`，输出目录改成 `runs/research-pid`。对照接触模型时只改 `contact_model` 和输出目录。保持初态、波浪种子、传感配置、时钟和驱动参数相同。闭环运行后，各自轨迹和观测可以分化。归档 `config.json` 的 `resolved_config` 中可核对 `scenario.contact_model`、`controller_id`、`scenario.observation_mode` 以及研究组的 `control_protocol`。
+
+研究控制器接收带时间戳的机体状态、四轴转速、湿干开关、当前参考和已发指令。浮力、附加质量和旋翼负载由控制侧按名义参数估算。[`load_aware`](amphisim/control/load_aware.py) 融合名义桨盘几何（4 环 × 12 点）和轴速信息，不读取真实载荷权重或局部水面。仿真器按控制周期发令，两个控制时刻之间保持占空比。采样周期、延迟和有效期可在 `limited_sensor` 中配置，见[调度时序](docs/control-dispatch.md)。
+
+- **接入新算法**　从[受限控制接口](docs/control-port.md)和[`HoldExample`](amphisim/control/registry.py)开始。`hold_example` 只保持已有占空比，用于检查接线。仅替换上层控制律可参考 [`LoadAwarePolicy`](amphisim/control/policies.py) 和[透传测试](tests/test_control_policies.py)。
+- **阅读历史资料**　旧报告中的 Legacy/W、Shallow、C3 分别对应 `hub_curve`（带记忆）、`disk_shallow` 和 `load_aware`。[早期控制器示意图](docs/C3-controller.png) · [PDF](docs/C3-controller.pdf)
+- **解读试验**　[受限观测对照](docs/controller-comparison.md)的 8 对试次中，16 次求解器健康检查均通过，14 次满足任务判据。两种接触模型下，倾斜出水的 PID 试次均未满足背景面穿越判据。部分轨迹和峰值对数值细化敏感，任务通过率不能用于认定模型的实物精度。
+
+## 双向回放
+
+在仓库根目录对上面从零启动、正常结束的研究组 `full` 归档执行以下命令。两条命令都不需要图形桌面。
+
+```bash
+python -m amphisim.replay_inputs control runs/research-exit
+python -m amphisim.replay_inputs plant runs/research-exit --resources .
+```
+
+- `control` 将归档中的决策帧交给独立控制器，比较四路已发占空比及末帧诊断。
+- `plant` 从首令前状态启动仿真器，用归档指令推进物理模型，核对轨迹、转速、载荷和电气量。`--resources .` 指向含有 `configs/` 和 `data/` 的项目根目录。
+
+返回的 `passed` 表示回放是否一致，`valid_prefix` 表示连续匹配的帧数。原场景的任务成败另见 `assessment.json`。默认场景的三维回放只需普通完整归档。双向验证还需要 `config.json` 中的 `replay_input` 和配套文件，旧记录或精简归档可能缺少这些输入。详见[检查点与回放](docs/control-input-replay.md)。
+
 ## 参数设置
 
 [simulation.json](simulation.json) 控制仿真，[replay.json](replay.json) 控制回放。两份文件中的 `_说明` 供阅读，程序会跳过它。请编辑顶层实际字段。**相对路径以各自 JSON 文件所在目录为准**，将配置移入子目录也会改变相对输出位置。
@@ -161,7 +242,27 @@ python -m amphisim.six_dof --config travel.json
 
 修改物理参数、控制器或波浪后，需要重新运行仿真。只改视角、透明度、导出帧率或播放速度时，直接回放已有归档即可。
 
+### 归档与磁盘空间
+
+批量筛选前，可先用单次摘要模式检查任务与物理判据。在根目录新建 `screen.json`，保留场景的原始环境和时钟。
+
+```json
+{
+  "scenario": "spectrum_coupled_exit",
+  "recording": {"level": "summary", "plots": false},
+  "output_root": "runs/screen"
+}
+```
+
+```bash
+python -m amphisim.six_dof --config screen.json
+```
+
+`summary` 不保存逐步时程。`trajectory` 保留轨迹子集。需要逐桨载荷、三维回放或双向验证时，按原配置重跑为 `full`。`runs/` 由本地运行生成，GitHub 仓库不包含历史试验归档。保留需要复查的完整目录，避免只删其中的 `history.npz` 或 `wake_grid.npz` 后继续把它当作可回放归档。
+
 ## 更换电机和螺旋桨
+
+默认[整机配置](configs/vehicles/quad_x_1400.json)的干质量为 1.4 kg。[动力配置](configs/propulsion/drive_7in.json)采用 1100 rpm/V、单路 30 A 限流、16.8 V 开路电压和 0.015 Ω 共享供电内阻。这些是模型输入。当前默认供电模型没有按电池容量、放电倍率、荷电状态或温度推算放电曲线。
 
 **只换电机、保留原桨**，重点测量电机与电调的电气特性，以及装桨后的转速响应。**换了桨叶**，还要在空气中和完全浸水时分别测出推力曲线 `T(rpm)` 和负载扭矩曲线 `Q(rpm)`。只有“油门–拉力”表时，无法区分电机转速变化和桨叶负载变化，也无法确定轴上的阻力矩。
 
@@ -311,6 +412,10 @@ python -m amphisim.visualization.replay --config export.json
 | `wake_grid.npz` | 动态尾流场景完整回放使用的网格记录 |
 | `initial_checkpoint.json` | 初始状态快照 |
 
+研究组完整归档另有 `control_start.json`、`control_frames.npz`、`control_terminal.json` 和 `plant_start.json`。需要继续验证时将它们与 `history.npz`、`config.json` 一起保留。
+
+读结果时，先看 `status`、`solver_healthy`，再看 `assessment.json` 的 `evaluation`。其中 `physics` 检查已定义的物理约束，`domains` 标明数据覆盖，`mission` 评价任务。单次仿真中 `convergence.status` 可为 `not_assessed`，需要另做步长、盘点细化才能评价收敛。
+
 **提取某一时刻的高度和推力**。在终端执行下面的命令，粘贴仿真输出的目录路径，读取距 4.2 s 最近的样本。示例针对默认场景的完整归档。
 
 ```bash
@@ -332,14 +437,14 @@ with np.load(run / "history.npz") as h:
 PY
 ```
 
-使用首页动图对应的配置和种子 15 时，示例输出如下。此时机体中心仍低于平均水面，局部波面图中的 M1、M2 桨心已在水面上方。
+当前默认配置（种子 15）的复跑示例，推力单位为 N。旧动图使用另一份记录。
 
 ```text
-t = 4.200 s, Z = -0.061 m
-M1  0.059 N
-M2  0.909 N
-M3  0.681 N
-M4  1.223 N
+t = 4.200 s, Z = -0.085 m
+M1  1.640 N
+M2  2.126 N
+M3  0.540 N
+M4  2.380 N
 ```
 
 ## 批量仿真
@@ -351,7 +456,15 @@ python -m amphisim.simulation.batch --scenario spectrum_exit \
   --seeds 15 16 --workers 2 --output-dir runs/batch01
 ```
 
-查看 `runs/batch01/trials.csv` 中各次运行的结果，以及 `summary.json` 中的统计信息。批量模式默认记录轨迹，关闭静态绘图。要回放感兴趣的某个种子，可在单次仿真中选用相同场景、波浪参数和 `water_surface.seed`，设置 `recording.level` 为 `full` 后重新运行。若批量运行中断，保持场景、种子列表和输出目录一致，在原命令末尾加 `--resume`。
+查看 `runs/batch01/trials.csv` 中各次运行的结果，以及 `summary.json` 中的统计信息。批量模式默认记录轨迹，关闭静态绘图。也可传入 `--config-overrides research.json` 选择研究控制器。批量模式仅接受 `trajectory` 和 `full`，上面的研究示例会为每个种子写完整归档，筛选时建议先改为 `trajectory`。要回放感兴趣的某个种子，可在单次仿真中选用相同场景、波浪参数和 `water_surface.seed`，设置 `recording.level` 为 `full` 后重新运行。若批量运行中断，保持代码版本、场景、覆盖配置、种子列表和输出目录一致，在原命令末尾加 `--resume`。
+
+## 验证安装
+
+在仓库根目录执行以下命令。测试覆盖控制端口、闭环调度、恢复与回放等路径。涉及多进程的测试要求系统允许本地进程通信。
+
+```bash
+python -m unittest discover -s tests
+```
 
 ## 常见问题
 

@@ -39,6 +39,6 @@ print(controller.nominal.sha256)
 
 示例的桨序为 M1 至 M4，占空比为 `[0.1, 0.2, 0.3, 0.4]`，第二次决策的状态计数为 `2`。名义摘要覆盖桨序、几何、质量惯量、纯相静态表、名义电气、静水先验和时间基准，可经 `controller.nominal.export()` 导出数值快照。用 `amphisim.nominal.build_nominal` 从快照重建静态表和反查、名义母线、布置、盘点网格及静水估计。研究组默认用一个桨半径作为名义水面不确定度，可通过 `nominal_water_uncertainty_m` 显式覆盖。改变实际波况不会自动改变这个先验。
 
-C02 的入口是 `prepare_control`。旧闭环调度器遇到显式 `research_v1` 时会在装配阶段报错。PID 与 `load_aware` 适配由 C03 交付，研究控制器接入物理循环由 C04 交付。
+`prepare_control` 可独立装配控制器。当前版本也已将 `research_v1` 接入[正式闭环调度](control-dispatch.md)，支持 PID、`load_aware` 和 `hold_example`。参见[运行示例](../README.md#控制器对照)。
 
 验收覆盖未来数据、时间倒置、错误维度、越界占空比、工作区别名、状态版本和非法桨序。权限测试在独立装配边界使用读取轴速和名义电压的探针。改变观察到的轴速会改变输出。改变实际对象的电压、桨表、附加质量或接触模型时，同一输入的探针结果与名义摘要一致。

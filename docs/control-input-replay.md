@@ -50,4 +50,4 @@ python -m amphisim.validation.control_replay /path/to/control_start.json /path/t
 
 四组双向验证均通过。压缩后的决策帧约 48–169 字节/帧。静水出水在桨心穿越处从第 4400 步继续，拼接后 83 个字段、10001 个样本逐值一致。短程测试覆盖首包前、非控制步和动态尾流更新前的断点。改变算法、名义配置和传感时序均被拒绝。总计 323 项测试通过。
 
-[验收明细](../runs/controller-separation/c05-v3/acceptance.json) · [全量测试](../runs/controller-separation/c05-v3/tests.log)
+验收明细和测试日志保存在本地 `runs/controller-separation/c05-v3/` 的 `acceptance.json` 和 `tests.log` 中。新试次可按 [README 示例](../README.md#双向回放)直接验证。

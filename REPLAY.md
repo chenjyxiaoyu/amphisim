@@ -9,9 +9,9 @@ python -m amphisim.visualization.replay
 
 ## 仿真
 
-无参数启动时默认读取当前工作目录的 simulation.json。可用 --config 指定其他配置文件。示例采用 still_exit 和 still_water，时长 10 s，物理步长与控制周期均为 1 ms。控制周期须为物理步长的正整数倍，时长需覆盖参考轨迹。每次在 output_root 下新建独立目录，终端的 output_dir 给出实际位置。保留 recording.level 为 full 以支持回放。
+无参数启动时默认读取当前工作目录的 simulation.json。可用 --config 指定其他配置文件。默认场景为 spectrum_coupled_exit，环境为 finite_depth_spectrum，时长 10 s，物理步长与控制周期均为 1 ms。控制周期须为物理步长的正整数倍，时长需覆盖参考轨迹。每次在 output_root 下新建独立目录，终端的 output_dir 给出实际位置。保留 recording.level 为 full 以支持回放。
 
-scenario 和 environment 分别引用 configs/scenarios 和 configs/environments 下的文件名（省略 .json）。其余场景字段按层覆盖。water_surface 单独覆盖所选环境的水面参数。例如改为行波时，将示例前三项换成以下三个字段，保留时钟、记录和输出设置。
+scenario 和 environment 分别引用 configs/scenarios 和 configs/environments 下的文件名（省略 .json）。其余场景字段按层覆盖。water_surface 单独覆盖所选环境的水面参数。例如改为行波时，替换顶层的 scenario、environment 和整个 water_surface 对象，保留时钟、记录和输出设置。
 
 ```json
 {
@@ -20,6 +20,11 @@ scenario 和 environment 分别引用 configs/scenarios 和 configs/environments
   "water_surface": {"amplitude_m": 0.035, "period_s": 1.4, "direction_deg": 90}
 }
 ```
+
+## 选择回放方式
+
+- 查看运动、波面和推力时使用下文的三维回放。默认波谱预设可以直接生成所需的 `full` 归档。
+- 独立核对控制器指令或仿真器轨迹时，请使用[研究协议示例](README.md#控制器对照)生成完整归档，再执行[双向回放](README.md#双向回放)。仅能打开三维画面的归档可能缺少独立复算所需的决策帧。
 
 ## 回放
 

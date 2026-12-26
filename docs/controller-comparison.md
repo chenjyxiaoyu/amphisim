@@ -24,7 +24,7 @@ python -m amphisim.six_dof --scenario still_exit --config-overrides research.jso
 
 ## 复现实验
 
-在子工程根目录和 amphisim Conda 环境运行。以冻结的 C01 为原预设参考，输出目录必须是新目录。
+在项目根目录和 amphisim Conda 环境运行。以下全矩阵命令需要本地已冻结的 C01 归档，输出目录必须是新目录。GitHub 不附带历史 `runs/` 数据，首次使用可直接运行上方单次示例。
 
 ```bash
 export OPENBLAS_NUM_THREADS=1
@@ -53,7 +53,7 @@ python -m amphisim.validation.control_comparison_followup \
 
 五个完整归档复核均通过双向回放，其中两例在原任务判据下仍报告失败。以固定观测和控制周期独立使用 0.5 ms 物理步长及 192 点桨盘细化五个相关工况。倾斜出水的任务判定在细化后均保持。对 `hub_curve + PID`，时间细化使末位置变化约 5.65 m，峰值倾角变化约 73.3°，背景面和局部面合计有 8 项逐桨事件序列差异。该失败轨迹和载荷不宜作定量结论。波谱种子 17 的 `disk_shallow + PID` 在基准过水窗中的推力峰值约 9.89 N。两条细化轴的轨迹指标均在线内，部分峰值和冲量超出 R19 调查线，相关载荷指标仍需更细证据。两种接触模型的实桨适用性仍受理论静态表和缺少过水测量的限制。
 
-[历史回归表](../runs/controller-separation/c06-v3/historical.csv) · [研究对照表](../runs/controller-separation/c06-v3/research.csv) · [配对与完整结果](../runs/controller-separation/c06-v3/comparison.json) · [历史失败复现](../runs/controller-separation/c06-verification/historical-mission-failures.json) · [完整回放与细化](../runs/controller-separation/c06-followup-v2/followup.json)
+本次本地归档位于 `runs/controller-separation/`。其中 `c06-v3/` 保存 `historical.csv`、`research.csv` 和 `comparison.json`，`c06-followup-v2/followup.json` 记录完整回放与细化结果，`c06-verification/historical-mission-failures.json` 保存历史失败复现。
 
 ## 资源与测试
 
@@ -70,4 +70,4 @@ python -m amphisim.validation.control_comparison_followup \
 
 工作区收集 325 项测试，干净检出收集 120 项，全部通过。两者的数量差来自本地忽略的历史套件。干净检出包含本工单的入口、交错运行及已有检查点回放测试和所需模块。
 
-[性能明细](../runs/controller-separation/c06-verification/performance.json) · [工作区测试](../runs/controller-separation/c06-verification/final-tests.log) · [干净检出测试](../runs/controller-separation/c06-verification/final-clean-tests.log) · [验收汇总](../runs/controller-separation/c06-verification/acceptance.json)
+本地 `c06-verification/` 还包含 `performance.json`、`final-tests.log`、`final-clean-tests.log` 和 `acceptance.json`。
