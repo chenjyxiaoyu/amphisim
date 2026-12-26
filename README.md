@@ -201,7 +201,7 @@ python -m amphisim.six_dof --scenario still_exit \
 
 研究控制器接收带时间戳的机体状态、四轴转速、湿干开关、当前参考和已发指令。浮力、附加质量和旋翼负载由控制侧按名义参数估算。[`load_aware`](amphisim/control/load_aware.py) 融合名义桨盘几何（4 环 × 12 点）和轴速信息，不读取真实载荷权重或局部水面。仿真器按控制周期发令，两个控制时刻之间保持占空比。采样周期、延迟和有效期可在 `limited_sensor` 中配置，见[调度时序](docs/control-dispatch.md)。
 
-- **接入新算法**　从[受限控制接口](docs/control-port.md)和[`HoldExample`](amphisim/control/registry.py)开始。`hold_example` 只保持已有占空比，用于检查接线。仅替换上层控制律可参考 [`LoadAwarePolicy`](amphisim/control/policies.py) 和[透传测试](tests/test_control_policies.py)。
+- **接入新算法**　从[受限控制接口](docs/control-port.md)和[`HoldExample`](amphisim/control/registry.py)开始。`hold_example` 只保持已有占空比，用于检查接线。仅替换上层控制律时，按 [`PriorityLaw.request` 接口](amphisim/control/policies.py)实现新控制律，传给 `LoadAwarePolicy`。
 - **阅读历史资料**　旧报告中的 Legacy/W、Shallow、C3 分别对应 `hub_curve`（带记忆）、`disk_shallow` 和 `load_aware`。[早期控制器示意图](docs/C3-controller.png) · [PDF](docs/C3-controller.pdf)
 - **解读试验**　[受限观测对照](docs/controller-comparison.md)的 8 对试次中，16 次求解器健康检查均通过，14 次满足任务判据。两种接触模型下，倾斜出水的 PID 试次均未满足背景面穿越判据。部分轨迹和峰值对数值细化敏感，任务通过率不能用于认定模型的实物精度。
 
@@ -460,11 +460,13 @@ python -m amphisim.simulation.batch --scenario spectrum_exit \
 
 ## 验证安装
 
-在仓库根目录执行以下命令。测试覆盖控制端口、闭环调度、恢复与回放等路径。涉及多进程的测试要求系统允许本地进程通信。
+在仓库根目录运行一次短时空中悬停，检查依赖、场景加载和结果写入。请使用新的输出目录。
 
 ```bash
-python -m unittest discover -s tests
+python -m amphisim.six_dof --scenario hover --duration 0.1 --output-dir runs/install-check
 ```
+
+终端输出的 `status` 应为 `complete`。这项检查仅确认仿真可以运行。开发用的 `tests/` 测试套件仅保存在本地，历史验证报告中的单元测试命令需要该套件。
 
 ## 常见问题
 

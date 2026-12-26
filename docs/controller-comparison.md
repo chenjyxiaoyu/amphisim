@@ -68,6 +68,6 @@ python -m amphisim.validation.control_comparison_followup \
 
 当前历史路径的运行时间中位数变化约 +0.22%。研究 full 的回放输入占 0.97 MB，控制计算约 2.44 ms/决策。1 ms 是仿真时钟。完整波谱归档的尾流网格另计。
 
-工作区收集 325 项测试，干净检出收集 120 项，全部通过。两者的数量差来自本地忽略的历史套件。干净检出包含本工单的入口、交错运行及已有检查点回放测试和所需模块。
+C06 验收时，工作区的 325 项测试与当时干净检出的 120 项测试均通过，覆盖运行入口、交错运行和检查点回放。当前测试套件仅在开发环境中保留。
 
 本地 `c06-verification/` 还包含 `performance.json`、`final-tests.log`、`final-clean-tests.log` 和 `acceptance.json`。
