@@ -28,7 +28,7 @@ python -m amphisim.visualization.replay --run-dir runs/exit01
 ```
 
 - 终端单行显示进度和预计剩余时间，写入归档时显示 `Saving results...`。结束后两行分别为 `Run`（运行状态）和 `Output`（归档路径）。再次运行时，请在两条命令中换一个目录名。
-- 用 `--format table` 或 `--format json` 指定输出格式。标准输出接管道或重定向时默认输出 JSON。
+- 用 `--format table` 或 `--format json` 指定输出格式。标准输出接管道或重定向时默认输出 JSON。 表格模式下完整运行返回退出码 0。JSON 模式继续按场景判定返回退出码。
 - 回放窗口初始暂停。按 **空格** 播放，按 **C** 跳到首次穿越，按 **G** 查看四桨推力，按 **W** 查看水面。无桌面环境可用 `python -m amphisim.visualization.replay --run-dir runs/exit01 --plots-dir runs/plots01` 导出图片。更多选项见[回放与视频导出](REPLAY.md)。
 
 有桌面环境时，也可以运行 `python -m amphisim.interactive`，选择场景后点击 **Run**，完成后点击 **Replay**。

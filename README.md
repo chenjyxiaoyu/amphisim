@@ -28,7 +28,7 @@ python -m amphisim.visualization.replay --run-dir runs/exit01
 ```
 
 - The terminal shows live progress and an estimated time remaining, followed by `Saving results...`. The final two lines show `Run` (execution status) and `Output` (archive path). For another run, choose a new directory name in both commands.
-- Use `--format table` or `--format json` to select the display. Piping or redirecting stdout defaults to JSON.
+- Use `--format table` or `--format json` to select the display. Piping or redirecting stdout defaults to JSON. In table mode, a completed run exits with code 0. JSON mode retains the scenario-based exit code.
 - Replay starts paused. Press **Space** to play, **C** to jump to the first crossing, **G** to view rotor thrust, or **W** to inspect the water surface.
 - Without a desktop, export plots with `python -m amphisim.visualization.replay --run-dir runs/exit01 --plots-dir runs/plots01`. See the [replay and video export guide (Chinese)](REPLAY.md) for more options.
 

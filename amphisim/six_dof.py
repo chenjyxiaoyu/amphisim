@@ -89,6 +89,9 @@ def main(argv=None) -> int:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     _print_summary(summary, output_format)
+    # The table reports execution status. JSON callers still use scenario-based exit codes.
+    if output_format == "table" and summary["status"] == "complete":
+        return 0
     return code
 
 
