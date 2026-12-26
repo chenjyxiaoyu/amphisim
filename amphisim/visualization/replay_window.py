@@ -2,7 +2,9 @@
 
 
 class Playback:
-    def __init__(self, clock, frame, update, slider):
+    def __init__(self, clock, frame, update, slider, *, present=None):
+        self.present = present
+        self.current = None
         self.clock = clock
         self.frame = frame
         self.update = update
@@ -22,9 +24,13 @@ class Playback:
         if self.closed:
             return
         frame = self.frame(self.clock.target())
-        self.update(frame)
+        self.current = frame
         self._set_time(frame.time_s)
-        self.canvas.draw()
+        self.update(frame)
+        if self.present is None:
+            self.canvas.draw()
+        else:
+            self.present(fast=(self.clock.playing or self.dragging) and frame.time_s != self.clock.end)
         self.displayed = frame.time_s
         if self.displayed == self.clock.end:
             self.clock.pause(self.displayed)
@@ -65,6 +71,8 @@ class Playback:
             return
         if self.clock.playing:
             self.clock.pause(self.displayed)
+            if self.present is not None:
+                self.present(fast=False)
         else:
             if self.displayed == self.clock.end:
                 self.seek(self.clock.start)
@@ -80,6 +88,9 @@ class Playback:
         self.clock.pause(time_s)
         if self.displayed != self.clock.target():
             self.refresh()
+        elif self.present is not None:
+            self._set_time(self.displayed)
+            self.present(fast=False)
         elif self.slider.val != self.displayed:
             self._set_time(self.displayed)
             self.canvas.draw()
@@ -128,111 +139,6 @@ class Playback:
             self.clock.pause(self.displayed)
 
 
-def show(replay, clock, hide_actual, draw_scene, draw_waves, draw_thrust):
-    import matplotlib.pyplot as plt
-    from matplotlib.backend_bases import key_press_handler
-    from matplotlib.widgets import Button, Slider
-
-    speed = clock.speed
-    fig = plt.figure(figsize=(9, 7))
-    fig.subplots_adjust(bottom=.21)
-    panel = fig.add_subplot(111)
-    axis = fig.add_subplot(projection="3d")
-    slider = Slider(fig.add_axes((.2, .08, .68, .03)), "Time", replay.time[0],
-                    max(replay.time[-1], replay.time[0] + 1e-9), valinit=replay.time[0])
-    rate = Slider(fig.add_axes((.2, .035, .68, .03)), "Speed", min(.1, speed), max(4., speed), valinit=speed)
-    button = Button(fig.add_axes((.01, .06, .14, .055)), "Play/Pause")
-    switch = Button(fig.add_axes((.01, .125, .14, .05)), "Thrust [G]")
-    waves_button = None
-    wave_panels = []
-    if replay.has_water:
-        waves_button = Button(fig.add_axes((.17, .125, .14, .05)), "Waves [W]")
-        wave_panels = [fig.add_axes(rect) for rect in (
-            (.075, .29, .39, .53), (.48, .31, .014, .49),
-            (.665, .64, .30, .21), (.665, .29, .30, .21))]
-    top, section, perspective = False, False, True
-    view = "3D"
-    fig.suptitle("Space play/pause · C first crossing · T top · G thrust · S section · P projection", fontsize=9)
-
-    def update(frame):
-        panel.set_visible(view == "Thrust")
-        axis.set_visible(view == "3D")
-        for chart in wave_panels:
-            chart.set_visible(view == "Waves")
-        if view == "Waves":
-            draw_waves(wave_panels, replay, frame)
-        elif view == "Thrust":
-            draw_thrust(panel, replay, frame)
-        else:
-            draw_scene(axis, replay, frame, top=top, hide_actual=hide_actual,
-                       section=section, perspective=perspective)
-
-    player = Playback(clock, replay.frame, update, slider)
-
-    def change_panel(target):
-        nonlocal view
-        view = "3D" if view == target else target
-        switch.label.set_text("3D [G]" if view == "Thrust" else "Thrust [G]")
-        if waves_button is not None:
-            waves_button.label.set_text("3D [W]" if view == "Waves" else "Waves [W]")
-        player.refresh()
-
-    def key(event):
-        nonlocal top, section, perspective
-        if event.key == " ":
-            return player.toggle()
-        if event.key == "g":
-            return change_panel("Thrust")
-        if event.key == "w" and wave_panels:
-            return change_panel("Waves")
-        if event.key == "c":
-            first = replay.first_crossing()
-            if first is not None:
-                player.seek(first)
-            return
-        if event.key == "t":
-            top = not top
-        elif event.key == "s":
-            if not wave_panels:
-                return
-            section = not section
-        elif event.key == "p":
-            perspective = not perspective
-        else:
-            return key_press_handler(event)
-        player.refresh()
-
-    def press(event):
-        if slider.drag_active:
-            player.begin_drag()
-
-    widgets = [slider, rate, button, switch]
-    rate.on_changed(clock.set_speed)
-    button.on_clicked(player.toggle)
-    switch.on_clicked(lambda _: change_panel("Thrust"))
-    if waves_button is not None:
-        widgets.append(waves_button)
-        waves_button.on_clicked(lambda _: change_panel("Waves"))
-
-    canvas = fig.canvas
-    if canvas.manager is not None and canvas.manager.key_press_handler_id is not None:
-        canvas.mpl_disconnect(canvas.manager.key_press_handler_id)
-    connections = []
-
-    def close(event):
-        player.close()
-        for cid in connections:
-            canvas.mpl_disconnect(cid)
-        for widget in widgets:
-            widget.disconnect_events()
-
-    for name, handler in (("key_press_event", key), ("button_press_event", press),
-                          ("button_release_event", player.end_drag), ("close_event", close)):
-        connections.append(canvas.mpl_connect(name, handler))
-    player.refresh()
-    plt.show()
-
-
 class FrameCanvas:
     """One cached static background and one synchronous submission per pair."""
 
@@ -276,3 +182,187 @@ class FrameCanvas:
         self.canvas.mpl_disconnect(self.connection)
         self.background = None
         self.artists = ()
+
+
+class ReplayWindow:
+    """The playback clock owns time. Both visible views consume its current frame."""
+
+    def __init__(self, fig, replay, clock, hide_actual):
+        from matplotlib.widgets import Button, Slider
+        from .scene_axes import SceneAxes
+        from .top_view import TopView
+
+        self.figure = fig
+        self.replay = replay
+        self.clock = clock
+        self.output = FrameCanvas(fig.canvas)
+        self.failures = 0
+        self.panel = "top"
+        self.time = fig.suptitle("", y=.981, fontsize=13, color="#162c42", weight="bold")
+        right = fig.add_axes((.555, .245, .405, .64))
+        self.top = TopView(right, replay.bounds, replay.airframe, replay.history["position_world_m"],
+                           hide_actual=hide_actual, water_center=replay.water_center,
+                           water_range=replay.water_range, water_alpha=replay.water_alpha)
+        left = fig.add_axes((.015, .21, .455, .68), projection="3d")
+        self.scene = SceneAxes(left, replay, hide_actual=hide_actual)
+        self.timeline = Slider(fig.add_axes((.09, .045, .82, .029)), "Time", clock.start,
+                               max(clock.end, clock.start + 1e-9), valinit=clock.start, valfmt="%.3f s")
+        self.rate = Slider(fig.add_axes((.65, .118, .25, .033)), "Speed", min(.1, clock.speed),
+                           max(4., clock.speed), valinit=clock.speed, valfmt="%.2f×")
+        play = Button(fig.add_axes((.06, .108, .13, .055)), "Play/Pause", color="#174766", hovercolor="#236489")
+        play.label.set_color("white")
+        self.widgets = [self.timeline, self.rate, play]
+        self.views: dict = {"top": self.top}
+        self.buttons = {}
+        for target, key, x in (("thrust", "g", .21), ("waves", "w", .36)):
+            if target == "waves" and not replay.has_water:
+                continue
+            button = Button(fig.add_axes((x, .108, .13, .055)), f"{target.title()} [{key.upper()}]",
+                            color="#e9f2f8", hovercolor="#cde5f4")
+            button.on_clicked(lambda _, k=key: self.switch(k))
+            self.buttons[key] = (target, button)
+            self.widgets.append(button)
+        self.rotating = False
+        self.player = Playback(clock, replay.frame, self._readout, self.timeline, present=self.present)
+        self.rate.on_changed(clock.set_speed)
+        play.on_clicked(self.player.toggle)
+        self.connections = []
+        canvas = fig.canvas
+        if canvas.manager is not None and canvas.manager.key_press_handler_id is not None:
+            canvas.mpl_disconnect(canvas.manager.key_press_handler_id)
+        for name, handler in (("key_press_event", self.key), ("button_press_event", self.press),
+                              ("button_release_event", self.release), ("resize_event", self.resize),
+                              ("close_event", self.close)):
+            self.connections.append(canvas.mpl_connect(name, handler))
+        self.player.refresh()
+
+    def _readout(self, frame):
+        self.time.set_text(f"Time   {frame.time_s:.3f} s / {self.clock.end:.3f} s")
+
+    def present(self, *, fast):
+        import logging
+
+        frame = self.player.current
+        if frame is None:
+            return
+        try:
+            self._render(frame, fast)
+        except Exception as error:
+            if not fast:
+                raise
+            self.failures += 1
+            logging.getLogger(__name__).warning("Replay fallback #%d at %.6f s: %s",
+                                                self.failures, frame.time_s, error)
+            self.output.invalidate()
+            self._render(frame, False)
+
+    def _render(self, frame, fast):
+        run = self.replay
+        grid = run.display_grid(frame, 21 if fast else 41) if run.has_water else None
+        left = self.scene.update(frame, grid, fast=fast)
+        self.scene.axis.set_title("3D")
+        if self.panel == "top":
+            right = self.top.update(frame, grid, fast=fast)
+        elif self.panel == "thrust":
+            right = self.views["thrust"].update(frame)
+        else:
+            right = self.views["waves"].update(frame, fast=fast)
+        self.output.submit((*left, *right, self.timeline.ax, self.time) if fast else ())
+
+    def _analysis(self, target):
+        from .replay_panels import ThrustView, WaveView
+
+        fig = self.figure
+        if target == "thrust":
+            return ThrustView(fig.add_axes((.56, .245, .40, .64)), self.replay)
+        layout = fig.add_gridspec(2, 1, left=.56, right=.96, top=.89, bottom=.245,
+                                  height_ratios=(2.3, 1), hspace=.62)
+        upper = layout[0].subgridspec(1, 2, width_ratios=(22, 1), wspace=.06)
+        lower = layout[1].subgridspec(1, 2, wspace=.52)
+        axes = [fig.add_subplot(cell) for cell in (upper[0], upper[1], lower[0], lower[1])]
+        axes[0].set_anchor("C")
+        # Keep the narrow colorbar beside the square image at different aspect ratios.
+        axes[1].set_axes_locator(lambda ax, renderer: axes[0].get_position().translated(
+            axes[0].get_position().width + .015, 0).shrunk(.055, 1))
+        return WaveView(axes, self.replay)
+
+    def switch(self, key):
+        target, _ = self.buttons[key]
+        if target not in self.views:
+            self.views[target] = self._analysis(target)
+        self.panel = "top" if self.panel == target else target
+        for name, view in self.views.items():
+            for axis in view.axes:
+                axis.set_visible(name == self.panel)
+        for k, (name, button) in self.buttons.items():
+            label = "Top" if self.panel == name else name.title()
+            button.label.set_text(f"{label} [{k.upper()}]")
+        self.output.invalidate()
+        self.present(fast=self.clock.playing)
+
+    def key(self, event):
+        from matplotlib.backend_bases import key_press_handler
+
+        key = event.key
+        if key == " ":
+            return self.player.toggle()
+        if key in self.buttons:
+            return self.switch(key)
+        if key in ("t", "w"):
+            return
+        if key == "c":
+            first = self.replay.first_crossing()
+            if first is not None:
+                self.player.seek(first)
+            return
+        if key == "p":
+            self.scene.perspective = not self.scene.perspective
+        elif key == "s":
+            if not self.replay.has_water:
+                return
+            self.scene.section = not self.scene.section
+        else:
+            return key_press_handler(event)
+        self.output.invalidate()
+        self.present(fast=self.clock.playing)
+
+    def press(self, event):
+        self.rotating = event.inaxes is self.scene.axis
+        if self.timeline.drag_active:
+            self.player.begin_drag()
+
+    def release(self, event):
+        if self.player.dragging:
+            self.player.end_drag(event)
+        elif self.rotating:
+            self.rotating = False
+            axis = self.scene.axis
+            x, y, z = self.replay.bounds.T
+            axis.set(xlim=x, ylim=y, zlim=z)
+            self.output.invalidate()
+            self.figure.canvas.draw_idle()
+
+    def resize(self, event):
+        self.output.invalidate()
+
+    def close(self, event=None):
+        self.player.close()
+        self.output.close()
+        for cid in self.connections:
+            self.figure.canvas.mpl_disconnect(cid)
+        for widget in self.widgets:
+            widget.disconnect_events()
+
+
+def show(replay, clock, hide_actual):
+    import matplotlib.pyplot as plt
+
+    fig = plt.figure(figsize=(14.4, 8))
+    manager = fig.canvas.manager
+    if manager is not None:
+        manager.set_window_title("AmphiSim · Replay")
+        root = getattr(manager, "window", None)
+        if root is not None and hasattr(root, "winfo_screenwidth"):
+            manager.resize(min(1440, root.winfo_screenwidth()), min(800, root.winfo_screenheight() - 100))
+    window = ReplayWindow(fig, replay, clock, hide_actual)
+    plt.show()

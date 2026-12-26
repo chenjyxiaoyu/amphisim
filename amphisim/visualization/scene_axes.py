@@ -234,6 +234,7 @@ class SceneAxes:
         if self.mesh is None:
             _setup(axis, self.replay, self.hide_actual, self.perspective, camera)
             self.mesh = _ProjectedMesh(axis, self.replay)
+        axis.set_proj_type("persp" if self.perspective else "ortho")
         self.mesh.set_frame(frame, grid, self.section)
         artists = [self.mesh, *self.mesh.labels]
         if self.mesh.inset is not None and self.mesh.inset.get_visible():

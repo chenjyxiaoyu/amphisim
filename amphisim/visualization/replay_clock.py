@@ -59,9 +59,9 @@ class ReplayClock:
         wall = self.now()
         remaining = self.deadline - wall
         if remaining <= 0:
-            skipped = 1 + floor(-remaining / self.period)
-            self.missed += skipped
-            self.deadline += skipped * self.period
+            elapsed = 1 + floor(-remaining / self.period)
+            self.missed += elapsed - 1  # Serve the latest beat immediately.
+            self.deadline += elapsed * self.period
             return 1
         self.deadline += self.period
         until_end = (self.end - self._at(wall)) / self.speed

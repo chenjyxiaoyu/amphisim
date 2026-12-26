@@ -178,47 +178,12 @@ def water_grid(replay, frame, count):
 
 
 def draw_waves(panels, replay, time_s):
-    _draw_waves_frame(panels, replay, replay.frame(time_s))
+    from .replay_panels import WaveView
 
-
-def _draw_waves_frame(panels, replay, frame):
-    from matplotlib.colors import LinearSegmentedColormap
-
-    chart, scale, *profiles = panels
     for axis in panels:
         axis.clear()
-    time_s = frame.time_s
-    x, y, height = water_grid(replay, frame, 101)
-    cm = height * 100
-    center = replay.water_center * 100
-    span = replay.water_range * 100 * 1.5
-    palette = LinearSegmentedColormap.from_list("wave_map", ["#12366b", "#158fc1", "#75dedf", "#ffffdc"])
-    image = chart.imshow(cm, origin="lower", extent=replay.bounds[:, :2].T.ravel(),
-                         cmap=palette, vmin=center-span, vmax=center+span, interpolation="bilinear")
-    chart.figure.colorbar(image, cax=scale, label="Water elevation (cm)", extend="both")
-    if np.ptp(cm) > .01:
-        chart.contour(x, y, cm, levels=10, colors="white", linewidths=.55, alpha=.65)
-    chart.set(xlabel="X (m)", ylabel="Y (m)", title=f"Local surface   ·   {time_s:.3f} s")
-    chart.axhline(frame.position_m[1], color="#102d49", ls="--", lw=1)
-    chart.axvline(frame.position_m[0], color="#102d49", ls="--", lw=1)
-    for hub, rotor, color in zip(frame.hubs_m, frame.rotor_ids, frame.blade_colors, strict=True):
-        chart.scatter(*hub[:2], color=color, edgecolors="white", s=65, zorder=4)
-        chart.annotate(rotor, hub[:2], xytext=(6, 5), textcoords="offset points",
-                       fontsize=9, bbox=dict(facecolor="white", alpha=.85, edgecolor="none", pad=1))
-    for i, axis in enumerate(profiles):
-        label = "XY"[i]
-        distance = np.linspace(replay.bounds[0, i], replay.bounds[1, i], 201)
-        line = np.tile(frame.position_m[:2], (len(distance), 1))
-        line[:, i] = distance
-        values = replay.elevation(frame, line) * 100
-        axis.axhline(center, color="#98b2c2", lw=.8)
-        axis.axvline(frame.position_m[i], color="#335571", ls="--", lw=1)
-        axis.fill_between(distance, center, values, color="#82d9ed", alpha=.55)
-        axis.plot(distance, values, color="#006c98", lw=2)
-        axis.set(xlim=distance[[0, -1]], ylim=(min(center-span, values.min()-.1),
-                 max(center+span, values.max()+.1)), xlabel=f"{label} (m)", ylabel="Z (cm)")
-        axis.set_title(f"{label} section    {values.min():+.1f} to {values.max():+.1f} cm", fontsize=10)
-        axis.grid(alpha=.18)
+    WaveView(panels, replay).update(replay.frame(time_s), fast=False)
+    panels[0].set_title(f"Local surface   ·   {time_s:.3f} s")
 
 
 def draw(axes, replay, time_s, *, top=False, hide_actual=False, section=False, perspective=True):
@@ -229,19 +194,11 @@ def draw(axes, replay, time_s, *, top=False, hide_actual=False, section=False, p
 
 
 def draw_thrust(axis, replay, time_s):
-    _draw_thrust_frame(axis, replay, replay.frame(time_s))
+    from .replay_panels import ThrustView
 
-
-def _draw_thrust_frame(axis, replay, frame):
-    time_s = frame.time_s
     axis.clear()
-    for rotor, curve, value in zip(frame.rotor_ids, replay.history["T"].T, frame.thrust_N, strict=True):
-        axis.plot(replay.time, curve, linewidth=1.3, label=f"{rotor}  {value:.4f} N")
-    axis.axvline(time_s, color="#283846", linestyle="--", linewidth=1)
-    axis.set(xlabel="Time (s)", ylabel="Thrust (N)", title=f"Rotor thrust   ·   {time_s:.3f} s")
-    axis.grid(alpha=.2)
-    axis.legend(ncol=2, loc="upper center", fontsize=8)
-    axis.margins(x=.02, y=.22)
+    ThrustView(axis, replay).update(replay.frame(time_s))
+    axis.set_title(f"Rotor thrust   ·   {time_s:.3f} s")
 
 
 def export_video(replay, path, *, fps=24, speed=1., views=False, hide_actual=False, combined=False):
@@ -431,9 +388,7 @@ def play(replay, speed, hide_actual, *, target_fps=DEFAULT_TARGET_FPS):
     clock = ReplayClock(replay.time[0], replay.time[-1], speed, target_fps)
     from .replay_window import show
 
-    from .scene_axes import draw_frame
-
-    show(replay, clock, hide_actual, draw_frame, _draw_waves_frame, _draw_thrust_frame)
+    show(replay, clock, hide_actual)
 
 
 if __name__ == "__main__":

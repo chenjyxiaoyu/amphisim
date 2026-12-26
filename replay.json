@@ -1,10 +1,11 @@
 {
   "_说明": {
     "output_root": "Replays the latest complete archive under this path. Use run_dir instead to select a specific run. Paths are relative to this file.",
-    "window": "Set false for export only. Provide at least one export path.",
+    "window": "Show 3D + top view. G/W change the right panel. P/S affect 3D only. Set false for export only.",
     "water_alpha": "Water opacity from 0 (clear) to 1 (opaque). Try 0.35–0.55.",
     "z_limits_m": "Vertical limits [min, max] in meters. The view expands before playback to fit the trajectory. Omit for automatic limits.",
     "speed": "Playback and export speed. 1.0 is normal, 0.5 is half, and 2.0 is double.",
+    "target_fps": "Window refresh limit (1–120). Actual FPS depends on rendering time.",
     "fps": "Video frames per second. Use a positive integer.",
     "Optional exports": "Set plots_dir for plots, video for 3D video, or combined_video for video with rotor thrust plots. Use new .mp4 paths for videos."
   },
@@ -17,5 +18,6 @@
     0.7
   ],
   "speed": 1.0,
+  "target_fps": 60,
   "fps": 24
 }

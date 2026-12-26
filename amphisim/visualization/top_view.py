@@ -12,7 +12,9 @@ class TopView:
     def __init__(self, axis, bounds, airframe, trajectory, *, hide_actual=False,
                  water_center=0., water_range=.04, water_alpha=.4):
         self.axis = axis
+        self.axes = (axis,)
         self.water = None
+        self.tiles = None
         self.limits = (water_center - water_range, water_center + water_range)
         self.water_alpha = water_alpha
         axis.set(xlim=bounds[:, 0], ylim=bounds[:, 1], aspect="equal",
@@ -36,12 +38,13 @@ class TopView:
         self.heading = FancyArrowPatch((0., 0.), (0., 0.), arrowstyle="-|>", mutation_scale=14,
                                        color="#c33936", lw=2, shrinkA=0, shrinkB=0, zorder=7)
         axis.add_patch(self.heading)
+        self.leaders = LineCollection([], colors="#526477", linewidths=.75, zorder=4.5)
+        axis.add_collection(self.leaders)
         self.label_sizes = {}
         self.labels = [
             axis.annotate("", (0., 0.), xytext=(0, 0), textcoords="offset points",
                           ha="center", va="center", weight="bold", fontsize=9, zorder=8,
-                          bbox=dict(boxstyle="round,pad=0.18", fc="white", ec="none", alpha=.94),
-                          arrowprops=dict(arrowstyle="-", color="#526477", lw=.75, shrinkB=4))
+                          bbox=dict(boxstyle="round,pad=0.18", fc="white", ec="none", alpha=.94))
             for _ in airframe.arms
         ]
 
@@ -67,6 +70,9 @@ class TopView:
                     y = v + sy * (h + b)
             label.set_position((dx, y - point[1]))
             occupied.append((x, y, w, h))
+        ends = np.array(occupied)[:, :2] * (self.axis.figure.dpi / 72)
+        anchors = self.axis.transData.inverted().transform(ends)
+        self.leaders.set_segments(list(zip(hubs, anchors, strict=True)))
 
     def _surface(self, grid):
         if grid is None:
@@ -87,11 +93,26 @@ class TopView:
                 self.water.set_extent(extent)
             self.water.set_data(height)
 
-    def update(self, frame, grid=None):
+    def update(self, frame, grid=None, *, fast=False):
         """Project a shared replay frame and optional (X, Y, elevation) meshgrid in metres."""
         if not self.axis.get_visible():
-            return
-        self._surface(grid)
+            return ()
+        self.frame = frame
+        # AxesImage is included in full background draws even when animated.
+        # Use a small reusable QuadMesh for playback so the background stays clean.
+        if self.tiles is not None:
+            self.tiles.set_visible(fast and grid is not None)
+        if fast and grid is not None:
+            self._surface(None)
+            x, y, height = grid
+            if self.tiles is None:
+                self.tiles = self.axis.pcolormesh(x, y, height, shading="nearest", cmap="Blues",
+                                                  vmin=self.limits[0], vmax=self.limits[1],
+                                                  alpha=self.water_alpha)
+            else:
+                self.tiles.set_array(height)
+        else:
+            self._surface(grid)
         center = frame.position_m[:2]
         hubs = frame.hubs_m[:, :2]
         colors = frame.blade_colors
@@ -107,3 +128,7 @@ class TopView:
         self.heading.set_visible(bool(np.linalg.norm(end - start) >= 2.))
         self.heading.set_positions(center, nose)
         self._label_hubs(hubs, center, frame.rotor_ids, colors)
+        layers = [self.track, self.disks, self.arms, self.leaders, self.hubs, self.center, self.heading, *self.labels]
+        if fast and grid is not None:
+            layers.insert(0, self.tiles)
+        return tuple(layers)
