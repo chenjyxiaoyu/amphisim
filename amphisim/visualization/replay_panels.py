@@ -3,6 +3,8 @@
 import numpy as np
 from matplotlib.colors import LinearSegmentedColormap
 
+from .water import WAVE_POINTS
+
 
 class ThrustView:
     def __init__(self, axis, replay):
@@ -32,9 +34,9 @@ class WaveView:
         self.span = replay.water_range * 150
         palette = LinearSegmentedColormap.from_list("wave_map", ["#12366b", "#158fc1", "#75dedf", "#ffffdc"])
         x, y = replay.bounds[:, :2].T
-        pad = np.diff(x)[0] / 200
+        pad = np.diff(x)[0] / (2 * (WAVE_POINTS - 1))
         extent = (x[0]-pad, x[1]+pad, y[0]-pad, y[1]+pad)
-        self.image = chart.imshow(np.zeros((101, 101)), origin="lower", extent=extent, cmap=palette,
+        self.image = chart.imshow(np.zeros((WAVE_POINTS, WAVE_POINTS)), origin="lower", extent=extent, cmap=palette,
                                   vmin=self.center-self.span, vmax=self.center+self.span, interpolation="bilinear")
         chart.figure.colorbar(self.image, cax=scale, label="Water elevation (cm)", extend="both")
         chart.set(xlim=x, ylim=y, xlabel="X (m)", ylabel="Y (m)", title="Local surface")
@@ -62,7 +64,7 @@ class WaveView:
     def update(self, frame, *, fast):
         self.frame = frame
         chart, _, *profiles = self.axes
-        x, y, height = self.replay.display_grid(frame, 101)
+        x, y, height = self.replay.display_grid(frame, WAVE_POINTS)
         cm = height * 100
         self.image.set_data(cm)
         if self.contours is not None:

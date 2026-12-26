@@ -1,6 +1,9 @@
 """One GUI-thread scheduler shared by the replay views."""
 
 
+from .water import PLAY_POINTS, DETAIL_POINTS
+
+
 class Playback:
     def __init__(self, clock, frame, update, slider, *, present=None):
         self.present = present
@@ -258,7 +261,7 @@ class ReplayWindow:
 
     def _render(self, frame, fast):
         run = self.replay
-        grid = run.display_grid(frame, 21 if fast else 41) if run.has_water else None
+        grid = run.display_grid(frame, PLAY_POINTS if fast else DETAIL_POINTS) if run.has_water else None
         left = self.scene.update(frame, grid, fast=fast)
         self.scene.axis.set_title("3D")
         if self.panel == "top":
@@ -344,6 +347,9 @@ class ReplayWindow:
 
     def resize(self, event):
         self.output.invalidate()
+        if self.panel == "top" and self.player.current is not None:
+            self.top.axis.apply_aspect()
+            self.top.layout(self.player.current)
 
     def close(self, event=None):
         self.player.close()

@@ -10,6 +10,7 @@ import numpy as np
 
 from .replay_clock import DEFAULT_TARGET_FPS, ReplayClock, validate_target_fps
 from .airframe import AIR, WATER, Airframe
+from .water import PLAY_POINTS, DETAIL_POINTS, WAVE_POINTS, spatial_terms
 from amphisim.vehicle.geometry import replay_pose
 from amphisim.environment.spectrum import Components
 from amphisim.environment.wake_grid import depression
@@ -73,7 +74,7 @@ class Replay:
 
     def display_grid(self, frame, count):
         """Cache only the stationary terms of fixed display grids for this view."""
-        if count not in (21, 41, 101):
+        if count not in (PLAY_POINTS, DETAIL_POINTS, WAVE_POINTS):
             return water_grid(self, frame, count)
         if count not in self._grids:
             x, y = np.meshgrid(*(np.linspace(lo, hi, count) for lo, hi in self.bounds.T[:2]))
@@ -81,9 +82,7 @@ class Replay:
             xy = np.stack((x, y), axis=-1)
             terms = None
             if isinstance(self.surface, LinearWaves):
-                wave = self.surface.components
-                phase = wave.phase_rad - xy @ wave.wavevector_radpm.T
-                terms = (wave.amplitude_m * np.sin(phase), wave.amplitude_m * np.cos(phase))
+                terms = spatial_terms(self.surface.components, xy, self.time)
             self._grids[count] = x, y, xy, terms
         x, y, xy, terms = self._grids[count]
         if terms is None or not isinstance(self.surface, LinearWaves):
@@ -159,15 +158,14 @@ class Replay:
             eta = eta + map_coordinates(height, np.moveaxis(ij.reshape(-1, 2), -1, 0), order=1,
                                         mode="constant", cval=0.).reshape(eta.shape)
         left = np.searchsorted(self.time, frame.time_s, side="right") - 1
-        points = np.concatenate((xy, np.zeros((*xy.shape[:-1], 1))), axis=-1)
         if self.scenario["wake_model"] == "analytic":
             if "analytic_wake_depth_m" not in self.history:
                 raise ValueError("archive is missing committed analytic wake depth")
-            eta += depression(points, frame.hubs_m[:, :2], np.zeros((4, 2)),
+            eta += depression(xy, frame.hubs_m[:, :2], np.zeros((4, 2)),
                               self.history["wake_width_m"][left], 0.,
                               self.history["analytic_wake_depth_m"][left], 0.)[0]
         if self.scenario.get("rotor_vortex", True) and "vortex_depth_m" in self.history:
-            eta += depression(points, frame.hubs_m[:, :2], np.zeros((4, 2)), .5 * self.radius,
+            eta += depression(xy, frame.hubs_m[:, :2], np.zeros((4, 2)), .5 * self.radius,
                               0., self.history["vortex_depth_m"][left], 0.)[0]
         return eta
 

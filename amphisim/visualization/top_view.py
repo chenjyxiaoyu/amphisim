@@ -19,6 +19,7 @@ class TopView:
         self.water_alpha = water_alpha
         axis.set(xlim=bounds[:, 0], ylim=bounds[:, 1], aspect="equal",
                  xlabel="X (m)", ylabel="Y (m)", title="Top · XY", facecolor="#f7fafc")
+        axis.set_navigate(False)
         axis.set_autoscale_on(False)
         axis.set_axisbelow(True)
         axis.grid(color="#637e92", alpha=.16)
@@ -100,9 +101,11 @@ class TopView:
         self.frame = frame
         # AxesImage is included in full background draws even when animated.
         # Use a small reusable QuadMesh for playback so the background stays clean.
+        show_tiles = fast and grid is not None
         if self.tiles is not None:
-            self.tiles.set_visible(fast and grid is not None)
-        if fast and grid is not None:
+            self.tiles.set_visible(show_tiles)
+        if show_tiles:
+            assert grid is not None
             self._surface(None)
             x, y, height = grid
             if self.tiles is None:
@@ -123,12 +126,17 @@ class TopView:
         self.disks.set_verts(hubs[:, None, :] + (self.rims @ frame.rotation.T)[:, :, :2])
         self.disks.set_edgecolor(colors)
         self.disks.set_facecolor([(color, .12) for color in colors])
+        self.layout(frame)
+        layers = [self.track, self.disks, self.arms, self.leaders, self.hubs, self.center, self.heading, *self.labels]
+        if show_tiles:
+            layers.insert(0, self.tiles)
+        return tuple(layers)
+
+    def layout(self, frame):
+        """Recompute pixel-dependent anchors after a resize, including while paused."""
+        center = frame.position_m[:2]
         nose = center + self.nose_length * frame.rotation[:2, 0]
         start, end = self.axis.transData.transform([center, nose])
         self.heading.set_visible(bool(np.linalg.norm(end - start) >= 2.))
         self.heading.set_positions(center, nose)
-        self._label_hubs(hubs, center, frame.rotor_ids, colors)
-        layers = [self.track, self.disks, self.arms, self.leaders, self.hubs, self.center, self.heading, *self.labels]
-        if fast and grid is not None:
-            layers.insert(0, self.tiles)
-        return tuple(layers)
+        self._label_hubs(frame.hubs_m[:, :2], center, frame.rotor_ids, frame.blade_colors)

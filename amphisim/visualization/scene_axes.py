@@ -1,5 +1,7 @@
 """Full-detail 3D rendering and an incremental projection of the same clipped mesh."""
 
+from typing import NamedTuple
+
 import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.collections import LineCollection, PolyCollection
@@ -7,6 +9,7 @@ from matplotlib.colors import LinearSegmentedColormap, to_rgb
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 from .airframe import shadows, split_surface
+from .water import DETAIL_POINTS
 
 _PALETTE = LinearSegmentedColormap.from_list("surface", ["#064780", "#149dce", "#79dafa", "#e4ffff"])
 
@@ -27,18 +30,23 @@ def draw_water(axes, replay, x, y, height):
                         linewidth=.4, alpha=.45 * replay.water_alpha, zorder=1.1)
 
 
+def _material_group(parts, colors, body_count, blades, submerged):
+    group = [(i, face) for i, face in parts if (i >= body_count) == blades]
+    materials = np.array([to_rgb(colors[i]) for i, _ in group])
+    if submerged and group:
+        # Keep a blue tint even outside the projected water patch.
+        materials = .76 * materials + .24 * np.array([.09, .56, .73])
+    return [face for _, face in group], materials
+
+
 def draw_parts(axes, parts, colors, body_count, *, submerged):
-    # A small blue tint also covers submerged parts outside the projected water patch.
     for blades in (False, True):
-        group = [(i, face) for i, face in parts if (i >= body_count) == blades]
-        if not group:
+        faces, materials = _material_group(parts, colors, body_count, blades, submerged)
+        if not faces:
             continue
-        materials = np.array([to_rgb(colors[i]) for i, _ in group])
-        if submerged:
-            materials = .76 * materials + .24 * np.array([.09, .56, .73])
         order = (0 if submerged else 3) + (.1 if blades else 0)
         axes.add_collection3d(Poly3DCollection(
-            [face for _, face in group], facecolors=materials,
+            faces, facecolors=materials,
             edgecolors=materials if blades else "#233748", linewidths=.7 if blades else .18,
             shade=not blades, zorder=order))
 
@@ -63,10 +71,19 @@ def _inset(axis, bounds):
     return inset
 
 
+class _Geometry(NamedTuple):
+    colors: list
+    above: list
+    below: list
+    shadow: list
+    visible: bool
+    profile: np.ndarray | None
+
+
 def _geometry(replay, frame, grid, section):
     faces, colors = replay.airframe.mesh(frame)
     if grid is None:
-        return colors, list(enumerate(faces)), [], [], False, None
+        return _Geometry(colors, list(enumerate(faces)), [], [], False, None)
 
     def elevation(xy):
         return replay.elevation(frame, xy)
@@ -80,7 +97,7 @@ def _geometry(replay, frame, grid, section):
     if visible and section:
         line = np.column_stack((x[0], np.full(x.shape[1], frame.position_m[1])))
         profile = np.column_stack((line, elevation(line)))
-    return colors, above, below, shadow, visible, profile
+    return _Geometry(colors, above, below, shadow, bool(visible), profile)
 
 
 def draw_frame(axis, replay, frame, *, top=False, hide_actual=False, section=False,
@@ -88,7 +105,7 @@ def draw_frame(axis, replay, frame, *, top=False, hide_actual=False, section=Fal
     """Full-detail path shared by the paused window and legacy video exports."""
     _setup(axis, replay, hide_actual, perspective, camera or (90 if top else 25, -60))
     if replay.has_water and grid is None:
-        grid = replay.display_grid(frame, 41)
+        grid = replay.display_grid(frame, DETAIL_POINTS)
     colors, above, below, shadow, visible, profile = _geometry(replay, frame, grid, section)
     body_count = len(replay.airframe.faces)
     draw_parts(axis, below, colors, body_count, submerged=True)
@@ -160,7 +177,7 @@ class _ProjectedMesh(Artist):
     def set_frame(self, frame, grid, section):
         self.frame, self.grid = frame, grid
         self.geometry = _geometry(self.replay, frame, grid, section)
-        shadow = self.geometry[3]
+        shadow = self.geometry.shadow
         offscreen = bool(shadow) and grid[2].max() < self.replay.bounds[0, 2]
         if offscreen and self.inset is None:
             self.inset = _inset(self.axis, self.replay.bounds)
@@ -191,11 +208,8 @@ class _ProjectedMesh(Artist):
         body_count = len(self.replay.airframe.faces)
         for i, layer in enumerate(self.parts):
             parts = below if i < 2 else above
-            group = [(j, face) for j, face in parts if (j >= body_count) == bool(i % 2)]
-            materials = np.array([to_rgb(colors[j]) for j, _ in group])
-            if i < 2 and group:
-                materials = .76 * materials + .24 * np.array([.09, .56, .73])
-            _polygons(layer, [face for _, face in group], matrix, materials)
+            faces, materials = _material_group(parts, colors, body_count, bool(i % 2), i < 2)
+            _polygons(layer, faces, matrix, materials)
         self.surface.set_visible(visible)
         self.wires.set_visible(visible)
         if visible:
