@@ -11,10 +11,12 @@ from amphisim.results.six_dof import json_ready
 from amphisim.simulation.checkpoint import checkpoint_snapshot, load_checkpoint
 from amphisim.simulation.job import execute as run_job
 from amphisim.visualization.plots import render_hover
+from amphisim.visualization.terminal import TerminalProgress, format_summary
 
 
-def execute(options, *, resource_root, cancelled, progress=None):
-    return run_job(options, resource_root=resource_root, cancelled=cancelled, progress=progress, render=render_hover)
+def execute(options, *, resource_root, cancelled, progress=None, saving=None):
+    return run_job(options, resource_root=resource_root, cancelled=cancelled, progress=progress,
+                   saving=saving, render=render_hover, capture_unexpected=True)
 
 
 class _ArgumentParser(argparse.ArgumentParser):
@@ -40,7 +42,12 @@ def load_run(options):
 
 
 def main(argv=None) -> int:
-    parser = _ArgumentParser(description=__doc__)
+    tokens = sys.argv[1:] if argv is None else argv
+    display = argparse.Namespace(format=None)
+    display_parser = _ArgumentParser(add_help=False)
+    display_parser.add_argument("--format", choices=("table", "json"),
+                                help="Output format (default: table on a terminal, JSON when redirected)")
+    parser = _ArgumentParser(description=__doc__, parents=[display_parser])
     parser.add_argument("--config", type=Path, help="Simulation JSON (defaults to ./simulation.json when invoked without arguments)")
     parser.add_argument("--scenario")
     parser.add_argument("--dt", type=float)
@@ -50,29 +57,50 @@ def main(argv=None) -> int:
     parser.add_argument("--output-dir")
     parser.add_argument("--resume", type=Path)
     try:
-        tokens = sys.argv[1:] if argv is None else argv
-        options = parser.parse_args(tokens or ["--config", "simulation.json"])
+        _, run_tokens = display_parser.parse_known_args(tokens, namespace=display)
+        options = parser.parse_args(tokens if run_tokens else [*tokens, "--config", "simulation.json"])
         if options.config is not None:
-            if any(v is not None for k, v in vars(options).items() if k != "config"):
+            if any(v is not None for k, v in vars(options).items() if k not in ("config", "format")):
                 raise ValueError("--config cannot be combined with other options")
             load_run(options)
         elif options.scenario is None:
             options.scenario = "hover"
     except (ValueError, OSError) as error:
-        print(json.dumps({"scenario": None, "case": None, "output_dir": None, "passed": False,
-                          "checks": {}, "crossings": {}, "status": "parameter_error", "error": str(error)}))
+        _print_summary({"scenario": None, "case": None, "output_dir": None, "passed": False,
+                        "checks": {}, "crossings": {}, "status": "parameter_error", "error": str(error)},
+                       _output_format(display.format))
         return 2
+
+    output_format = _output_format(options.format)
+    progress = TerminalProgress(sys.stderr) if output_format == "table" and sys.stderr.isatty() else None
 
     stop = Event()
     signals = (signal.SIGINT, signal.SIGTERM)
     previous = {sig: signal.signal(sig, lambda *_: stop.set()) for sig in signals}
     try:
-        code, summary = execute(options, resource_root=Path(__file__).resolve().parents[1], cancelled=stop.is_set)
-        print(json.dumps(json_ready(summary), ensure_ascii=False, allow_nan=False))
-        return code
+        code, summary = execute(
+            options, resource_root=Path(__file__).resolve().parents[1], cancelled=stop.is_set,
+            progress=None if progress is None else progress.advance,
+            saving=None if progress is None else progress.saving,
+        )
     finally:
+        if progress is not None:
+            progress.clear()
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+    _print_summary(summary, output_format)
+    return code
+
+
+def _output_format(explicit):
+    return explicit or ("table" if sys.stdout.isatty() else "json")
+
+
+def _print_summary(summary, output_format):
+    if output_format == "table":
+        print(format_summary(summary))
+    else:
+        print(json.dumps(json_ready(summary), ensure_ascii=False, allow_nan=False))
 
 
 if __name__ == "__main__":

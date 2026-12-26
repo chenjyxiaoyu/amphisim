@@ -27,7 +27,8 @@ python -m amphisim.six_dof --scenario still_exit --output-dir runs/exit01
 python -m amphisim.visualization.replay --run-dir runs/exit01
 ```
 
-- `"status": "complete"` means the simulation finished. `passed` tells you whether the vehicle met the scenario goals. For another run, replace `exit01` in both commands with a new directory name.
+- The terminal shows live progress and an estimated time remaining, followed by `Saving results...`. The final two lines show `Run` (execution status) and `Output` (archive path). For another run, choose a new directory name in both commands.
+- Use `--format table` or `--format json` to select the display. Piping or redirecting stdout defaults to JSON.
 - Replay starts paused. Press **Space** to play, **C** to jump to the first crossing, **G** to view rotor thrust, or **W** to inspect the water surface.
 - Without a desktop, export plots with `python -m amphisim.visualization.replay --run-dir runs/exit01 --plots-dir runs/plots01`. See the [replay and video export guide (Chinese)](REPLAY.md) for more options.
 
@@ -54,7 +55,7 @@ python -m amphisim.visualization.replay
 
 The default scenario simulates 10 seconds of flight in irregular waves. Under `water_surface`, adjust `significant_height_m` (significant wave height in meters), `period_s` (period in seconds), or `seed` (random seed). When switching to a different preset such as still water, remove the top-level `environment` and `water_surface` fields to use that preset’s environment.
 
-The terminal prints the results directory as `output_dir`. By default, replay opens the latest complete replayable run in `runs/json/`. A full recording of the default scenario takes about 800 MiB. Set `recording.level` to `summary` to save space or `full` for 3D replay.
+Use the path on the `Output` line to locate the run. By default, replay opens the latest complete replayable run in `runs/json/`. A full recording of the default scenario takes about 800 MiB. Set `recording.level` to `summary` to save space or `full` for 3D replay.
 
 ## Change the controller
 
@@ -82,7 +83,7 @@ Save the following as `control-run.json` in the repository root. It inherits the
 python -m amphisim.six_dof --config control-run.json
 ```
 
-Note the printed `output_dir`, change only `control_mode` to `"pid"`, and repeat the command. Each run creates a new directory under `runs/control/`. Keep `research_v1` and `limited` so both controllers use the same restricted observation interface.
+Note the path on the `Output` line, change only `control_mode` to `"pid"`, and repeat the command. Each run creates a new directory under `runs/control/`. Keep `research_v1` and `limited` so both controllers use the same restricted observation interface.
 
 | What to tune | Where to change it |
 | --- | --- |
@@ -158,7 +159,7 @@ print("Commands match")
 
 Check `resolved_config.controller_id`, `resolved_config.scenario.control`, and `runtime.control_period_s` in the run’s `config.json`. Compare crossing times and mission checks in `assessment.json`, then inspect height (`position_world_m[:, 2]`), rotor speed (`rpm`), and commands (`duty`) in `history.npz`.
 
-Use the command below to replay recorded observations through the current controller. Replace the sample path with the printed `output_dir` and keep `full` recording enabled. A successful replay confirms command reproducibility. Use the flight trajectory to judge control performance.
+Use the command below to replay recorded observations through the current controller. Replace the sample path with the path on the `Output` line and keep `full` recording enabled. A successful replay confirms command reproducibility. Use the flight trajectory to judge control performance.
 
 ```bash
 python -m amphisim.replay_inputs control runs/control/still_exit_XXXXXXXX

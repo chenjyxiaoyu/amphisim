@@ -27,7 +27,8 @@ python -m amphisim.six_dof --scenario still_exit --output-dir runs/exit01
 python -m amphisim.visualization.replay --run-dir runs/exit01
 ```
 
-- 终端显示 `"status": "complete"` 表示仿真已完成。`passed` 表示是否达到场景目标。再次运行时，请把两条命令里的 `exit01` 换成新目录名。
+- 终端单行显示进度和预计剩余时间，写入归档时显示 `Saving results...`。结束后两行分别为 `Run`（运行状态）和 `Output`（归档路径）。再次运行时，请在两条命令中换一个目录名。
+- 用 `--format table` 或 `--format json` 指定输出格式。标准输出接管道或重定向时默认输出 JSON。
 - 回放窗口初始暂停。按 **空格** 播放，按 **C** 跳到首次穿越，按 **G** 查看四桨推力，按 **W** 查看水面。无桌面环境可用 `python -m amphisim.visualization.replay --run-dir runs/exit01 --plots-dir runs/plots01` 导出图片。更多选项见[回放与视频导出](REPLAY.md)。
 
 有桌面环境时，也可以运行 `python -m amphisim.interactive`，选择场景后点击 **Run**，完成后点击 **Replay**。
@@ -53,7 +54,7 @@ python -m amphisim.visualization.replay
 
 默认运行 10 秒综合波谱出水。可改 `water_surface.significant_height_m`（有效波高，米）、`period_s`（周期，秒）和 `seed`（随机种子）。如果改用静水等其他场景，请同时删除顶层的 `environment` 和 `water_surface`，让新场景使用自己的环境。
 
-结果保存在终端显示的 `output_dir`。默认回放会从 `runs/json/` 打开最新的完整归档。综合波谱场景完整记录一次约占 800 MiB。只看摘要可将 `recording.level` 改为 `summary`，需要三维回放时用 `full`。
+从终端的 `Output` 行获取归档路径。默认回放会从 `runs/json/` 打开最新的完整归档。综合波谱场景完整记录一次约占 800 MiB。只看摘要可将 `recording.level` 改为 `summary`，需要三维回放时用 `full`。
 
 ## 修改控制器
 
@@ -81,7 +82,7 @@ python -m amphisim.visualization.replay
 python -m amphisim.six_dof --config control-run.json
 ```
 
-先记录终端的 `output_dir`，再只把 `control_mode` 改为 `"pid"`，重复同一命令。每次都会在 `runs/control/` 下创建新目录。保留 `research_v1` 和 `limited`，让两个控制器都通过受限接口接收观测。
+先记录终端 `Output` 行的路径，再只把 `control_mode` 改为 `"pid"`，重复同一命令。每次都会在 `runs/control/` 下创建新目录。保留 `research_v1` 和 `limited`，让两个控制器都通过受限接口接收观测。
 
 | 想调整什么 | 在哪里改 |
 | --- | --- |
@@ -157,7 +158,7 @@ print("Commands match")
 
 打开本次输出的 `config.json`，核对 `resolved_config.controller_id`、`resolved_config.scenario.control` 和 `runtime.control_period_s`。比较两次运行的 `assessment.json` 中的穿越时刻和任务判定，以及 `history.npz` 中的高度（`position_world_m[:, 2]`）、转速（`rpm`）和四路指令（`duty`）。
 
-用下面的命令检查当前算法能否根据已记录的观测重现指令。将路径换成本次的 `output_dir`，保留 `full` 归档。回放通过表示指令可复现，控制效果还需结合轨迹判断。
+用下面的命令检查当前算法能否根据已记录的观测重现指令。将路径换成本次 `Output` 行的路径，保留 `full` 归档。回放通过表示指令可复现，控制效果还需结合轨迹判断。
 
 ```bash
 python -m amphisim.replay_inputs control runs/control/still_exit_XXXXXXXX

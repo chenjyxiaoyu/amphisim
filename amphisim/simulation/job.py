@@ -88,7 +88,8 @@ def _default_path(model) -> Path:
     return path
 
 
-def execute(options, *, resource_root: Path, cancelled, progress=None, render=None, timings=None, plant_trial=None, model_options=None) -> tuple[int, dict]:
+def execute(options, *, resource_root: Path, cancelled, progress=None, render=None, timings=None, plant_trial=None, model_options=None,
+            saving=None, capture_unexpected=False) -> tuple[int, dict]:
     """Resolve, run and publish one CLI invocation. The callback only requests a stop."""
     start = perf_counter_ns()
     directory = None
@@ -131,12 +132,23 @@ def execute(options, *, resource_root: Path, cancelled, progress=None, render=No
     except (ValueError, OSError) as error:
         return 2, {**summary, "status": "parameter_error", "error": str(error), "error_type": type(error).__name__, "io_error": isinstance(error, OSError)}
 
+    except Exception as error:
+        if not capture_unexpected:
+            raise
+        return 1, {**summary, "status": "failed", "error": str(error), "error_type": type(error).__name__}
+
     summary["output_dir"] = str(directory)
-    with TemporaryDirectory(dir=directory) as tmp:
-        return _run_and_publish(model, checkpoint, directory, Path(tmp), summary, cancelled, progress, render, timings)
+    try:
+        with TemporaryDirectory(dir=directory) as tmp:
+            return _run_and_publish(model, checkpoint, directory, Path(tmp), summary, cancelled,
+                                    progress, render, timings, saving=saving)
+    except Exception as error:
+        if not capture_unexpected:
+            raise
+        return 1, {**summary, "status": "failed", "error": str(error), "error_type": type(error).__name__}
 
 
-def _run_and_publish(model, checkpoint, directory, scratch, summary, cancelled, progress=None, render=None, timings=None):
+def _run_and_publish(model, checkpoint, directory, scratch, summary, cancelled, progress=None, render=None, timings=None, *, saving=None):
     grid = model.wet_step.water.grid if model.wet_step is not None and model.wet_step.water is not None else None
     level = model.manifest()["scenario"]["recording"]["level"]
     writer = None
@@ -179,6 +191,8 @@ def _run_and_publish(model, checkpoint, directory, scratch, summary, cancelled, 
         report = result.report.acceptance
         if report is None or meta["status"] != result.status:
             report = assess(history, meta)
+        if saving is not None:
+            saving()
         if meta["status"] == "complete":
             plots = meta["resolved_config"]["scenario"]["recording"]["plots"]
             wake_archive = None
