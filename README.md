@@ -6,7 +6,7 @@ Simulate a quadrotor leaving the water, entering it, or hovering in air. Choose 
 
 ![A quadrotor emerging from waves with a live view of rotor thrust](docs/amphisim.gif)
 
-[Quick start](#quick-start) · [Choose a scenario](#choose-a-scenario) · [Change the controller](#change-the-controller) · [Set the vehicle mass](#set-the-vehicle-mass) · [Change the propeller](#change-the-propeller)
+[Quick start](#quick-start) · [Choose a scenario](#choose-a-scenario) · [Change the controller](#change-the-controller) · [Set the vehicle mass](#set-the-vehicle-mass) · [Change the propeller](#change-the-propeller) · [Architecture and theory](#architecture-and-theory)
 
 ## Quick start
 
@@ -189,3 +189,109 @@ Check `propeller.params` in [drive_7in.json](configs/propulsion/drive_7in.json).
 For a different propeller, prepare its dimensions and two sets of static measurements, one in air and one fully submerged. Record **actual shaft speed (rpm), thrust per propeller (N), and resisting torque (N·m)**. Keep the valid speed range for each medium separate. Leave missing water measurements unfilled.
 
 Adding a propeller also requires registering its table in the [table loader](amphisim/calibration/build_tables.py) and [model builder](amphisim/simulation/build.py). Set `propeller` in all four vehicle `rotors` entries to match `propeller.id` in the new propulsion configuration. After a run, check `resolved_config.static_table.id` in `config.json`. A value of `static_reference_v1` means the original theoretical table is still in use.
+
+## Architecture and theory
+
+<details>
+<summary>Explore the simulation loop, the models and papers behind each module, and a rotor exit example</summary>
+
+**Why can thrust keep changing after a rotor hub clears the water?** As one rotor emerges, the load on its shaft changes and the motor speeds up or slows down. Unequal thrust tilts the vehicle, changing how deeply each rotor sits in the water on the next step. The motors also share a battery, so a change in current on one channel affects the voltage available to all four.
+
+The diagram follows the default [coupled wave scenario](configs/scenarios/spectrum_coupled_exit.json). Solid arrows show the main data dependencies. The dotted arrow leads to post-processing. Start with [run.py](amphisim/simulation/run.py) for the time loop and [step.py](amphisim/simulation/step.py) for the order of calculations within one step.
+
+```mermaid
+flowchart TD
+    A["Scenario and trim"] --> S["Body, shafts and water at step k"]
+    S --> G["Geometry and surface samples"]
+    G --> H["Hull loads"]
+    G --> P["Rotor contact and loads"]
+    G -->|wet switches| O["Sensors and delay"]
+    S -->|body and rpm| O
+    O --> C["Controller or held command"]
+    R["Reference"] --> C
+    C -->|four duties| M["Shared bus and shafts"]
+    P -->|Q| M
+    P -->|T| B["Six DOF dynamics"]
+    H --> B
+    M -->|reaction torque| B
+    B --> N["Check and record sample k"]
+    M -->|next rpm| N
+    P -->|wake and memory| N
+    N -->|commit next state| S
+    N -.-> D["Assessment and replay"]
+```
+
+**Actual speed comes first.** At sample k, the simulator uses the current shaft speed to calculate thrust T and resisting torque Q. A new command affects current and shaft reaction torque during this step. The updated speed enters the thrust calculation at the next sample. To study lag, compare the target `command_rpm` with the actual `rpm`.
+
+**Where to make a change.** [RunState](amphisim/simulation/state.py) carries the vehicle, water and controller history between steps. To try a control law, change the [registered policy](amphisim/control/registry.py) and keep the physics fixed. To test a contact assumption, change `contact_model` and keep the policy fixed. The [calibration tools](amphisim/calibration/) prepare and check curves offline so a comparison can reuse the same tables.
+
+### 1. From configuration to initial state
+
+The [CLI](amphisim/six_dof.py), [interactive app](amphisim/interactive.py) and [batch runner](amphisim/simulation/batch.py) share scenario settings. The [resolver](amphisim/configuration/resolve.py) merges presets and overrides. The [builder](amphisim/simulation/build.py) connects the vehicle, propulsion system, controller and environment, loads the propeller tables and prepares sampling grids. This keeps setup work out of the time loop and makes it easier to hold inputs fixed across trials.
+
+[Initialization](amphisim/simulation/initialize.py) estimates shaft speeds and duties before the first command. Trim follows force and moment balance. In symmetric, level hover in air, each rotor carries about `mg/4`, or 3.43 N for a 1.4 kg vehicle. In water, buoyancy also contributes. The [reference trajectory](amphisim/simulation/reference.py) gives the controller a target. The dynamics determine the actual height.
+
+### 2. Vehicle geometry, waves and wake
+
+- **Geometry.** The [frame conventions](amphisim/core/frames.py) use world Z up and `w, x, y, z` quaternion order. [Rigid-body kinematics](amphisim/vehicle/geometry.py) maps hubs and hull sections into world coordinates. The rotational velocity term `ω × r` lets opposite hubs rise and fall even when the center of mass stays at the same height.
+- **Background waves.** The [spectrum module](amphisim/environment/spectrum.py) superposes linear waves. Angular frequency ω, wavenumber k and depth d satisfy `ω² = gk tanh(kd)`. The default settings load [48 fixed components](data/spectrum_48_seed15.json). Changing the seed generates new components scaled to the significant wave height. [Bouws et al. on the TMA spectrum](https://agupubs.onlinelibrary.wiley.com/doi/abs/10.1029/jc090ic01p00975) explain the finite-depth correction. Even in the same wave field, different flight paths encounter different crests.
+- **Local surface.** The [surface sampler](amphisim/environment/local_surface.py) adds the wake to the background for the wet/dry switches, then adds a vortex depression for local immersion. Downwash drives a damped two-dimensional wave on the [wake grid](amphisim/environment/wake_grid.py) so disturbances can reach neighboring rotors. To keep computation manageable, water particle velocities and accelerations come from the background waves. Breaking waves, entrained air and spray remain unresolved.
+
+### 3. Hull buoyancy, hydrodynamics and retained water
+
+The [buoyancy model](amphisim/hydrodynamics/buoyancy.py) cuts each equivalent ellipsoid with a local tangent plane. By Archimedes’ principle, an upward force `ρgV` acts at the centroid of submerged volume V. Its lever arm about the center of mass determines the moment. Two immersion patterns with equal total buoyancy can therefore produce different roll moments.
+
+[Hull loads](amphisim/hydrodynamics/hull_loads.py) include quadratic drag based on section velocity relative to water, wave pressure and [added inertia](amphisim/hydrodynamics/added_inertia.py). Added inertia accounts for water accelerated with the hull. See [Fossen and Fjellstad on six-degree-of-freedom dynamics](https://www.fossen.biz/publications/1995%20Fossen%20and%20Fjellstad%20JMMS.pdf) and [Wang and Shang on amphibious quadrotors](https://arxiv.org/abs/2507.03869). Summing sections neglects some flow interactions. Drag coefficients still need checking on this vehicle.
+
+The [retained-water model](amphisim/hydrodynamics/hull_film.py) estimates pickup from newly exposed area, drains water exponentially and accounts for its mass, weight and pickup momentum. [Ashraf et al.](https://arxiv.org/abs/2406.16445) observed approximately exponential early drainage on a cylinder, followed by a different regime. A single time constant simplifies short exits. The cylinder experiments cannot determine film thickness on this hull.
+
+### 4. From air and water data to loads on each rotor
+
+The [static table](configs/calibrations/static_reference_v1.json) supplies T and Q in air and fully submerged. Blade element momentum theory integrates axial force along the blade for thrust and tangential force times radius for torque. Momentum balance constrains the induced flow. See [Giljarhus on BEMT](https://joss.theoj.org/papers/10.21105/joss.02480). The runtime [interpolates at actual rpm](amphisim/propeller/static_map.py) to avoid solving blade elements at every step. The grid ends at 40,000 rpm. Whether a motor can reach a given speed underwater depends on the drive system.
+
+The [transition model](amphisim/propeller/transition.py) computes separate water weights `wT` and `wQ` for thrust and torque. The [water step](amphisim/simulation/water.py) adds near-surface and blade-film corrections. At a given shaft speed, each rotor produces
+
+```text
+T = T_air + wT × (T_water − T_air) + ΔT_near
+Q = Q_air + wQ × (Q_water − Q_air) + ΔQ_near + Q_film
+```
+
+This blend preserves both static endpoints before corrections. A weight of 0 selects air and 1 selects water. The applied weight can lag its target to represent gradual unloading. The lag is a modeling choice. A disk that is half wet need not produce half the difference between the two thrust values.
+
+| `contact_model` | How the model sets the weights | Evidence and limits |
+| --- | --- | --- |
+| [hub_curve](amphisim/propeller/hub_curve.py) (default) | On exit, reference rpm sets the Froude number Fr, which scales the [unloading curves](amphisim/propeller/exit.py) queried by hub clearance. Entry accounts for ventilation. In coupled mode, hub height limits how much previous weight can persist after the target reaches zero. | [Honts et al.](https://www.cambridge.org/core/journals/journal-of-fluid-mechanics/article/free-surface-vortex-dynamics-during-watertoair-amphibious-rotor-transitions/658E6F1F0CAE3C01CB7DB15632A7B7AE) found that vortex formation and unloading depth depend on operating conditions. The [samples used for fitting](data/measurements/figure_samples.csv) came from another propeller. Curve transfer and memory times remain uncertain. |
+| [disk_shallow](amphisim/propeller/disk_shallow.py) | Local immersion determines load recovery at [4 rings × 12 sectors](amphisim/propeller/disk.py) per rotor by default. Radial weights scale with radius for T and radius squared for Q. Direct contact increments and memory vanish once every sample clears the surface by at least 5 mm. | A tilted disk can have a submerged tip, and torque depends on lever arm. The nominal recovery depth of one radius, shallow coefficient of 0.01 and exponent of 1 are engineering assumptions. Static endpoints cannot identify them. |
+
+The [near-water correction](amphisim/propeller/near_water.py) uses relative height and disk loading to adjust T and Q, drawing on [Bai et al.](https://kqdlxxb.xml-journal.net/article/doi/10.7638/kqdlxxb-2023.0108). The [blade film](amphisim/propeller/blade_film.py) adds shaft inertia and resisting torque. Recording these terms separately helps isolate direct contact after exit. The experiments establish the effect on other rotors. Its magnitude on this propeller still needs measurement.
+
+### 5. Observations, control and allocation
+
+[Sensors](amphisim/simulation/sensors.py) handle sampling and delay. The [scheduler](amphisim/simulation/dispatch.py) issues commands at control ticks and holds them between ticks, a zero-order hold. Physics and control both default to 1 ms. Under `research_v1`, [ControlFrame](amphisim/core/control_port.py) exposes body observations, shaft speeds, wet/dry switches, the current reference and the previous command. The simulated local surface and true loads stay private. Ideal PID presets can read true buoyancy and serve as regression cases.
+
+- [PID](amphisim/control/controller.py) uses height error, accumulated error and vertical velocity error to request lift. The terms correct deviations, remove steady offsets and damp overshoot. Attitude feedback and mixing distribute the demand across the four rotors.
+- [load_aware](amphisim/control/policies.py) uses a [load estimator](amphisim/control/load_aware.py) to infer motor torque from issued commands. It estimates `Q ≈ mean motor torque − J ΔΩ/Δt` and combines this with disk immersion inferred from pose over nominal still water. At low speed or under current limiting, drive errors can look like changes in water resistance, so the estimator discounts shaft evidence.
+- [Attitude control](amphisim/control/attitude_priority.py) converts position demand into a desired thrust axis. [Allocation](amphisim/control/allocation.py) and [inverse mapping](amphisim/control/command.py) produce four duty cycles. If voltage or current limits prevent a solution, the controller reduces yaw first, then collective thrust, then roll and pitch. [Lee et al.](https://mleok.science/pdf/LeLeMc2010_quadrotor.pdf) discuss thrust direction and [Smeur et al.](https://repository.tudelft.nl/file/File_15d75891-ef9a-4639-bf15-78300ea76577?preview=1) discuss allocation priorities. AmphiSim uses its own estimator and staged reductions. Stability guarantees from other controllers do not transfer automatically.
+
+### 6. Shared power, shafts and six-degree-of-freedom motion
+
+The [motor model](amphisim/motor.py) solves all four currents together using `bus voltage = open-circuit voltage − internal resistance × battery current`, accounting for back EMF and current limits. [Dai et al.](https://arxiv.org/pdf/1809.02472) describe the battery, ESC and motor equivalent circuits. Fixed open-circuit voltage and resistance approximate short runs. The model omits temperature and state-of-charge effects on discharge.
+
+For a spinning rotor, `J ΔΩ/Δt = drive torque − load torque over the step`. The solver holds the quadratic drag coefficient fixed over the step and takes the nonnegative speed solution to avoid numerical reversal. [Load assembly](amphisim/vehicle/assembly.py) combines rotor thrust, lever-arm moments, shaft reactions including rotor acceleration, and hull loads. The [numerical solver](amphisim/backends/numpy_backend.py) applies the Newton–Euler equations with added inertia to three translational and three rotational degrees of freedom. It updates the quaternion with midpoint angular velocity and normalizes it.
+
+### 7. Recording, replay and interpretation
+
+The solver checks bus and rigid-body residuals before [recording the current sample](amphisim/results/recording.py). It commits the next state only after recording and callbacks succeed, keeping the state aligned with the output if a write fails. [Checkpoints](amphisim/simulation/checkpoint.py) include controller state, sensor queues and water history. [Crossing detection](amphisim/results/crossing.py) looks for sign changes in each hub clearance and interpolates between samples. [3D replay](amphisim/visualization/replay.py) reads the archive. With complete inputs, [independent replay](amphisim/replay_inputs.py) can reproduce commands from observations or motion from issued commands to isolate discrepancies.
+
+**Follow rotor M1 through two samples.** Run the default [simulation.json](simulation.json) with the coupled spectrum, seed 15 and `hub_curve`. In a full `history.npz` archive, check `height_local_m`, `disk_wet_fraction`, `weight_target`, `weight_used` and `T` for M1. The last index of each weight array selects thrust (0) or torque (1). With the default 1 ms step, `weight_used[4500, 0, 0]` gives the applied thrust weight for M1 at 4.500 s.
+
+| Time | Local hub clearance | Disk wetting | Target thrust weight | Applied thrust weight | Total thrust |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 3.850 s | +12.96 mm | 56.19% | 0% | 16.14% | 0.077 N |
+| 4.500 s | +74.99 mm | 0% | 0% | 1.75% | 0.387 N |
+
+At the first sample, the hub is clear while part of the disk is wet. By the second, the disk is dry, the hub model retains a small weight and speed has risen from about 116 to 796 rpm. Of the 0.387 N, about 0.025 N comes from the air table, 0.360 N from mixing and 0.002 N from the near-water term. To check for reentry between the samples, inspect the full clearance trace for a positive-to-negative crossing. Thrust alone cannot establish contact.
+
+**Separate three questions when interpreting a run.** [Task assessment](amphisim/results/assessment.py) checks whether the controller met its objective. For [numerical checks](amphisim/validation/), refine the time step and disk grid separately and compare crossing times, peaks and impulse over the event window. Physical accuracy requires independent measurements of speed, thrust, torque and relative water level. See [Oberkampf and Trucano on verification and validation](https://www.sandia.gov/research/publications/details/verification-and-validation-in-computational-fluid-dynamics-2002-03-01/).
+
+</details>
