@@ -231,3 +231,48 @@ def show(replay, clock, hide_actual, draw_scene, draw_waves, draw_thrust):
         connections.append(canvas.mpl_connect(name, handler))
     player.refresh()
     plt.show()
+
+
+class FrameCanvas:
+    """One cached static background and one synchronous submission per pair."""
+
+    def __init__(self, canvas):
+        self.canvas = canvas
+        self.artists = ()
+        self.background = None
+        self.connection = canvas.mpl_connect("draw_event", self._drawn)
+
+    def invalidate(self):
+        self.background = None
+
+    def _paint(self):
+        for artist in self.artists:
+            self.canvas.figure.draw_artist(artist)
+
+    def _drawn(self, event):
+        # draw_event fires before the GUI backend presents the rendered buffer.
+        if self.artists and not self.canvas.is_saving():
+            self.background = self.canvas.copy_from_bbox(self.canvas.figure.bbox)
+            self._paint()
+
+    def submit(self, artists=()):
+        if not self.canvas.supports_blit:
+            artists = ()
+        if artists != self.artists:
+            for artist in self.artists:
+                artist.set_animated(False)
+            self.artists = artists
+            for artist in artists:
+                artist.set_animated(True)
+            self.invalidate()
+        if self.background is None:
+            self.canvas.draw()
+        else:
+            self.canvas.restore_region(self.background)
+            self._paint()
+            self.canvas.blit(self.canvas.figure.bbox)
+
+    def close(self):
+        self.canvas.mpl_disconnect(self.connection)
+        self.background = None
+        self.artists = ()

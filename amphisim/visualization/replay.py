@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from .replay_clock import DEFAULT_TARGET_FPS, ReplayClock, validate_target_fps
-from .airframe import AIR, WATER, Airframe, shadows, split_surface
+from .airframe import AIR, WATER, Airframe
 from amphisim.vehicle.geometry import replay_pose
 from amphisim.environment.spectrum import Components
 from amphisim.environment.wake_grid import depression
@@ -71,8 +71,31 @@ class Replay:
             self.water_center = self.surface.height_m
             self.water_range = .04
 
+    def display_grid(self, frame, count):
+        """Cache only the stationary terms of fixed display grids for this view."""
+        if count not in (21, 41, 101):
+            return water_grid(self, frame, count)
+        if count not in self._grids:
+            x, y = np.meshgrid(*(np.linspace(lo, hi, count) for lo, hi in self.bounds.T[:2]))
+            x.flags.writeable = y.flags.writeable = False
+            xy = np.stack((x, y), axis=-1)
+            terms = None
+            if isinstance(self.surface, LinearWaves):
+                wave = self.surface.components
+                phase = wave.phase_rad - xy @ wave.wavevector_radpm.T
+                terms = (wave.amplitude_m * np.sin(phase), wave.amplitude_m * np.cos(phase))
+            self._grids[count] = x, y, xy, terms
+        x, y, xy, terms = self._grids[count]
+        if terms is None or not isinstance(self.surface, LinearWaves):
+            return x, y, self.elevation(frame, xy)
+        angle = self.surface.components.omega_radps * frame.time_s
+        eta = (np.einsum("ijk,k->ij", terms[0], np.cos(angle))
+               + np.einsum("ijk,k->ij", terms[1], np.sin(angle)))
+        return x, y, self._local_height(frame, xy, eta)
+
     def set_view(self, z_limits=None):
         """Enclose the full sweep in a fixed cube without stretching the vehicle."""
+        self._grids = {}
         low, high = self.motion_bounds
         center = (low + high) / 2
         half = np.max(high - low) / 2
@@ -120,6 +143,9 @@ class Replay:
             eta = sample.eta_m.reshape(points.shape[:-1])
         else:
             eta = self.surface.sample(points, frame.time_s).eta_m
+        return self._local_height(frame, xy, eta)
+
+    def _local_height(self, frame, xy, eta):
         if frame.wake_frame is not None:
             from scipy.ndimage import map_coordinates
 
@@ -133,6 +159,7 @@ class Replay:
             eta = eta + map_coordinates(height, np.moveaxis(ij.reshape(-1, 2), -1, 0), order=1,
                                         mode="constant", cval=0.).reshape(eta.shape)
         left = np.searchsorted(self.time, frame.time_s, side="right") - 1
+        points = np.concatenate((xy, np.zeros((*xy.shape[:-1], 1))), axis=-1)
         if self.scenario["wake_model"] == "analytic":
             if "analytic_wake_depth_m" not in self.history:
                 raise ValueError("archive is missing committed analytic wake depth")
@@ -148,21 +175,6 @@ class Replay:
 def water_grid(replay, frame, count):
     x, y = np.meshgrid(*(np.linspace(lo, hi, count) for lo, hi in replay.bounds.T[:2]))
     return x, y, replay.elevation(frame, np.stack((x, y), axis=-1))
-
-
-def draw_water(axes, replay, x, y, height):
-    from matplotlib.colors import LinearSegmentedColormap
-
-    level = (height - replay.water_center) / replay.water_range
-    dy, dx = np.gradient(height, y[:, 0], x[0])
-    # Oblique lighting reveals slopes even close to zero elevation.
-    light = np.clip((dx - dy) * .65, -.22, .22)
-    palette = LinearSegmentedColormap.from_list("surface", ["#064780", "#149dce", "#79dafa", "#e4ffff"])
-    rgba = palette(.57 + .36 * level + light)
-    axes.plot_surface(x, y, height, facecolors=rgba, alpha=replay.water_alpha, shade=False,
-                      rstride=1, cstride=1, linewidth=0, antialiased=False, zorder=1)
-    axes.plot_wireframe(x, y, height, rstride=4, cstride=4, color="#12638c",
-                        linewidth=.4, alpha=.45 * replay.water_alpha, zorder=1.1)
 
 
 def draw_waves(panels, replay, time_s):
@@ -209,75 +221,11 @@ def _draw_waves_frame(panels, replay, frame):
         axis.grid(alpha=.18)
 
 
-def draw_parts(axes, parts, colors, body_count, *, submerged):
-    from matplotlib.colors import to_rgb
-    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
-
-    # A small blue tint also covers submerged parts outside the projected water patch.
-    for blades in (False, True):
-        group = [(i, face) for i, face in parts if (i >= body_count) == blades]
-        if not group:
-            continue
-        materials = np.array([to_rgb(colors[i]) for i, _ in group])
-        if submerged:
-            materials = .76 * materials + .24 * np.array([.09, .56, .73])
-        order = (0 if submerged else 3) + (.1 if blades else 0)
-        axes.add_collection3d(Poly3DCollection(
-            [face for _, face in group], facecolors=materials,
-            edgecolors=materials if blades else "#233748", linewidths=.7 if blades else .18,
-            shade=not blades, zorder=order))
-
-
 def draw(axes, replay, time_s, *, top=False, hide_actual=False, section=False, perspective=True):
-    _draw_frame(axes, replay, replay.frame(time_s), top=top, hide_actual=hide_actual,
-                section=section, perspective=perspective)
+    from .scene_axes import draw_frame
 
-
-def _draw_frame(axes, replay, frame, *, top=False, hide_actual=False, section=False, perspective=True):
-    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
-
-    time_s = frame.time_s
-    axes.clear()
-    axes.computed_zorder = False
-    limits = replay.bounds.T
-    faces, colors = replay.airframe.mesh(frame)
-    if replay.has_water:
-        x, y, height = water_grid(replay, frame, 41)
-        def elevation(xy):
-            return replay.elevation(frame, xy)
-
-        above, below = split_surface(faces, elevation)
-        draw_parts(axes, below, colors, len(replay.airframe.faces), submerged=True)
-        shadow = shadows([face for _, face in above], elevation)
-        if height.max() < limits[2, 0] and shadow:
-            # The water is below the fixed motion envelope. Keep world limits intact.
-            from matplotlib.collections import PolyCollection
-
-            inset = axes.inset_axes((.01, .77, .20, .20))
-            inset.set(xlim=limits[0], ylim=limits[1], aspect="equal", xticks=[], yticks=[],
-                      facecolor="#caedff")
-            inset.set_title("Water · XY", fontsize=7)
-            inset.add_collection(PolyCollection([face[:, :2] for face in shadow],
-                                                facecolors="#174766", alpha=.16))
-        elif height.max() >= limits[2, 0] and height.min() <= limits[2, 1]:
-            draw_water(axes, replay, x, y, height)
-            if shadow:
-                axes.add_collection3d(Poly3DCollection(shadow, facecolors="#174766", alpha=.16, zorder=2))
-            if section:
-                line = np.column_stack((x[0], np.full(x.shape[1], frame.position_m[1])))
-                axes.plot(*line.T, replay.elevation(frame, line), color="navy", linewidth=2.5)
-    else:
-        above = list(enumerate(faces))
-    if not hide_actual:
-        axes.plot(*replay.history["position_world_m"].T, color="#486174", alpha=.55, zorder=-1)
-    draw_parts(axes, above, colors, len(replay.airframe.faces), submerged=False)
-    for hub, rotor in zip(frame.hubs_m, frame.rotor_ids, strict=True):
-        axes.text(*hub, rotor, color="#162c42", fontsize=8, va="bottom", zorder=5)
-    axes.set(xlim=limits[0], ylim=limits[1], zlim=limits[2],
-             xlabel="X (m)", ylabel="Y (m)", zlabel="Z (m)", title=f"{time_s:.3f} s")
-    axes.set_box_aspect((1, 1, 1))
-    axes.set_proj_type("persp" if perspective else "ortho")
-    axes.view_init(90 if top else 25, -60)
+    draw_frame(axes, replay, replay.frame(time_s), top=top, hide_actual=hide_actual,
+               section=section, perspective=perspective)
 
 
 def draw_thrust(axis, replay, time_s):
@@ -483,7 +431,9 @@ def play(replay, speed, hide_actual, *, target_fps=DEFAULT_TARGET_FPS):
     clock = ReplayClock(replay.time[0], replay.time[-1], speed, target_fps)
     from .replay_window import show
 
-    show(replay, clock, hide_actual, _draw_frame, _draw_waves_frame, _draw_thrust_frame)
+    from .scene_axes import draw_frame
+
+    show(replay, clock, hide_actual, draw_frame, _draw_waves_frame, _draw_thrust_frame)
 
 
 if __name__ == "__main__":
