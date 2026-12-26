@@ -29,7 +29,10 @@ python -m amphisim.visualization.replay --run-dir runs/exit01
 
 - 终端单行显示进度和预计剩余时间，写入归档时显示 `Saving results...`。结束后两行分别为 `Run`（运行状态）和 `Output`（归档路径）。再次运行时，请在两条命令中换一个目录名。
 - 用 `--format table` 或 `--format json` 指定输出格式。标准输出接管道或重定向时默认输出 JSON。 表格模式下完整运行返回退出码 0。JSON 模式继续按场景判定返回退出码。
-- 回放窗口初始暂停。按 **空格** 播放，按 **C** 跳到首次穿越，按 **G** 查看四桨推力，按 **W** 查看水面。无桌面环境可用 `python -m amphisim.visualization.replay --run-dir runs/exit01 --plots-dir runs/plots01` 导出图片。更多选项见[回放与视频导出](REPLAY.md)。
+- 回放窗口初始暂停，左栏显示三维场景，右栏显示世界 XY 俯视图。按 **空格** 播放或暂停，拖动 **Time** 定位，按 **C** 跳到首次局部面穿越。
+- **G**（推力）、**W**（波面）只切换右栏，重复按当前面板的键可返回俯视。**P**（投影）、**S**（水面截线）只改变左栏。纯空气回放隐藏水面控件。
+- `replay.json` 的 `target_fps` 是窗口请求上限（默认 60，范围 1–120），绘制耗时较长时两栏共同跳帧。`fps` 只控制视频导出（默认 24）。
+- 无桌面环境可用 `python -m amphisim.visualization.replay --run-dir runs/exit01 --plots-dir runs/plots01` 导出图片。更多选项见[回放与视频导出](REPLAY.md)。
 
 有桌面环境时，也可以运行 `python -m amphisim.interactive`，选择场景后点击 **Run**，完成后点击 **Replay**。
 

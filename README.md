@@ -29,7 +29,9 @@ python -m amphisim.visualization.replay --run-dir runs/exit01
 
 - The terminal shows live progress and an estimated time remaining, followed by `Saving results...`. The final two lines show `Run` (execution status) and `Output` (archive path). For another run, choose a new directory name in both commands.
 - Use `--format table` or `--format json` to select the display. Piping or redirecting stdout defaults to JSON. In table mode, a completed run exits with code 0. JSON mode retains the scenario-based exit code.
-- Replay starts paused. Press **Space** to play, **C** to jump to the first crossing, **G** to view rotor thrust, or **W** to inspect the water surface.
+- Replay starts paused with 3D on the left and a world XY view on the right. Press **Space** to play or pause, drag **Time** to seek, or press **C** for the first local crossing.
+- **G** (thrust) and **W** (waves) change only the right panel. Press the active key again for XY. **P** (projection) and **S** (water section) change only the left view. Air-only runs omit water controls.
+- In `replay.json`, `target_fps` sets the window request limit (default 60, range 1–120). Both views skip frames together when rendering takes longer. `fps` controls video export only (default 24).
 - Without a desktop, export plots with `python -m amphisim.visualization.replay --run-dir runs/exit01 --plots-dir runs/plots01`. See the [replay and video export guide (Chinese)](REPLAY.md) for more options.
 
 For a desktop interface, run `python -m amphisim.interactive`, select a scenario, click **Run**, then click **Replay** when the simulation finishes.
