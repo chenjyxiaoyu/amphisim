@@ -1,14 +1,16 @@
-# AmphiSim · 水空跨介质四旋翼仿真
+# AmphiSim · Amphibious Quadrotor Simulator
 
-用 Python 模拟四旋翼在静水或波浪中的出水、入水和悬停。运行后可以回放三维轨迹，查看每副桨的推力和附近的水面。
+**English** · [简体中文](README.zh-CN.md)
 
-![四旋翼在波浪中出水的回放示例](docs/amphisim.gif)
+Simulate a quadrotor leaving the water, entering it, or hovering in air. Choose still water or waves, then replay the flight in 3D to see how the water surface and thrust change at each rotor.
 
-[快速开始](#快速开始) · [切换场景](#切换场景) · [修改整机重量](#修改整机重量) · [更换螺旋桨](#更换螺旋桨)
+![A quadrotor emerging from waves with a live view of rotor thrust](docs/amphisim.gif)
 
-## 快速开始
+[Quick start](#quick-start) · [Choose a scenario](#choose-a-scenario) · [Set the vehicle mass](#set-the-vehicle-mass) · [Change the propeller](#change-the-propeller)
 
-在 Linux 上安装 Conda 后，打开终端执行以下命令。已有代码和环境时，进入仓库根目录并执行 `conda activate amphisim` 即可。
+## Quick start
+
+On Linux with Conda installed, run the following commands. If you already have the repository and environment, open the repository root and run `conda activate amphisim`.
 
 ```bash
 git clone https://github.com/chenjyxiaoyu/amphisim.git
@@ -18,63 +20,64 @@ conda activate amphisim
 python -m pip install -r requirements.txt
 ```
 
-**先跑一次静水出水。** 在包含 `simulation.json` 的目录执行以下两条命令。第一条生成结果，第二条打开这次仿真的三维回放。
+**Start with a still-water exit.** From the directory containing `simulation.json`, run the simulation and open its 3D replay.
 
 ```bash
 python -m amphisim.six_dof --scenario still_exit --output-dir runs/exit01
 python -m amphisim.visualization.replay --run-dir runs/exit01
 ```
 
-- 终端显示 `"status": "complete"` 表示仿真已完成。`passed` 表示是否达到场景目标。再次运行时，请把两条命令里的 `exit01` 换成新目录名。
-- 回放窗口初始暂停。按 **空格** 播放，按 **C** 跳到首次穿越，按 **G** 查看四桨推力，按 **W** 查看水面。无桌面环境可用 `python -m amphisim.visualization.replay --run-dir runs/exit01 --plots-dir runs/plots01` 导出图片。更多选项见[回放与视频导出](REPLAY.md)。
+- `"status": "complete"` means the simulation finished. `passed` tells you whether the vehicle met the scenario goals. For another run, replace `exit01` in both commands with a new directory name.
+- Replay starts paused. Press **Space** to play, **C** to jump to the first crossing, **G** to view rotor thrust, or **W** to inspect the water surface.
+- Without a desktop, export plots with `python -m amphisim.visualization.replay --run-dir runs/exit01 --plots-dir runs/plots01`. See the [replay and video export guide (Chinese)](REPLAY.md) for more options.
 
-有桌面环境时，也可以运行 `python -m amphisim.interactive`，选择场景后点击 **Run**，完成后点击 **Replay**。
+For a desktop interface, run `python -m amphisim.interactive`, select a scenario, click **Run**, then click **Replay** when the simulation finishes.
 
-## 切换场景
+## Choose a scenario
 
-将上面命令中的 `still_exit` 换成下表中的场景名。使用 `--scenario` 时直接加载[场景预设](configs/scenarios/)，跳过 `simulation.json` 中的自定义设置。
+Replace `still_exit` in the simulation command with a name below. The `--scenario` option loads a [scenario preset](configs/scenarios/) directly and skips the overrides in `simulation.json`.
 
-| 想看什么 | 场景名 |
+| Scenario | Name |
 | --- | --- |
-| 空中悬停 | `hover` |
-| 静水出水、入水 | `still_exit`、`still_entry` |
-| 倾斜出水 | `attitude_priority_inclined_exit` |
-| 规则行波出水 | `travel_exit` |
-| 综合波谱出水 | `spectrum_coupled_exit` |
+| Hover in air | `hover` |
+| Exit or enter still water | `still_exit`, `still_entry` |
+| Exit while tilted | `attitude_priority_inclined_exit` |
+| Exit in regular traveling waves | `travel_exit` |
+| Exit in irregular waves with coupled effects | `spectrum_coupled_exit` |
 
-**要调整波浪或使用自己的机体配置**，编辑 [simulation.json](simulation.json) 后直接运行以下命令。
+**To customize waves or use your own vehicle configuration**, edit [simulation.json](simulation.json) and run both commands without arguments.
 
 ```bash
 python -m amphisim.six_dof
 python -m amphisim.visualization.replay
 ```
 
-默认运行 10 秒综合波谱出水。可改 `water_surface.significant_height_m`（有效波高，米）、`period_s`（周期，秒）和 `seed`（随机种子）。如果改用静水等其他场景，请同时删除顶层的 `environment` 和 `water_surface`，让新场景使用自己的环境。
+The default scenario simulates 10 seconds of flight in irregular waves. Under `water_surface`, adjust `significant_height_m` (significant wave height in meters), `period_s` (period in seconds), or `seed` (random seed). When switching to a different preset such as still water, remove the top-level `environment` and `water_surface` fields to use that preset’s environment.
 
-结果保存在终端显示的 `output_dir`。默认回放会从 `runs/json/` 打开最新的完整归档。综合波谱场景完整记录一次约占 800 MiB。只看摘要可将 `recording.level` 改为 `summary`，需要三维回放时用 `full`。
+The terminal prints the results directory as `output_dir`. By default, replay opens the latest complete replayable run in `runs/json/`. A full recording of the default scenario takes about 800 MiB. Set `recording.level` to `summary` to save space or `full` for 3D replay.
 
-## 修改整机重量
+## Set the vehicle mass
 
-称量装好电池、桨叶和载荷的整机，机身不带水。默认 **1.4 kg 已含电池**。例如整机称重 1500 g，按以下步骤设置为 1.5 kg。
+Weigh the dry vehicle with the battery, propellers, and payload installed. **The default mass of 1.4 kg includes the battery.** For a vehicle weighing 1,500 g, use 1.5 kg.
 
-1. 复制 [quad_x_1400.json](configs/vehicles/quad_x_1400.json) 到同一目录，命名为 `quad_custom.json`。
-2. 在副本中把顶层 `id` 改为 `"quad_custom"`，将 `mass_properties.dry_mass_kg` 改为 `1.5`。保留其他字段。
-3. 在 [simulation.json](simulation.json) 的 `scenario` 同级添加 `"vehicle": "quad_custom",`，运行 `python -m amphisim.six_dof`。打开本次结果中的 `config.json`，确认 `vehicle_id` 为 `quad_custom`。
+1. Copy [quad_x_1400.json](configs/vehicles/quad_x_1400.json) to `quad_custom.json` in the same directory.
+2. In the copy, set the top-level `id` to `"quad_custom"` and `mass_properties.dry_mass_kg` to `1.5`. Keep the other fields unchanged.
+3. In [simulation.json](simulation.json), add `"vehicle": "quad_custom",` just before `"scenario"`. Run `python -m amphisim.six_dof` and check that `vehicle_id` in the resulting `config.json` is `quad_custom`.
 
-只改质量适合估算增重的影响。若移动了电池或增加偏置载荷，还需核对重心 `center_of_mass_mount_m` 和转动惯量 `inertia_com_kg_m2`。密封外形不变时，保留原排水体积 `hull.displacement_m3`。删除自定义的 `vehicle` 字段即可恢复场景默认机体。
+Changing mass alone gives a first estimate of the effect of added weight. If you move the battery or add an off-center payload, also check the center of mass (`center_of_mass_mount_m`) and inertia tensor (`inertia_com_kg_m2`). Keep `hull.displacement_m3` unchanged if the sealed exterior stays the same. Remove the `vehicle` override to restore the preset.
 
-## 更换螺旋桨
+## Change the propeller
 
-**当前版本固定使用 7×4.5 英寸双叶桨的空气和水中 BEMT 理论表。** 程序会校验桨型和表格内容。仅修改桨叶尺寸或覆盖原表会触发校验错误，暂不支持直接导入实测 CSV。
+**This version uses fixed theoretical air and water tables for a two-blade 7 × 4.5 inch propeller.** The tables come from blade element momentum theory (BEMT). The simulator checks the propeller specifications and table contents. Changing the dimensions alone or overwriting the reference data will fail validation. Direct CSV import is currently unsupported.
 
-在 [drive_7in.json](configs/propulsion/drive_7in.json) 的 `propeller.params` 中核对桨叶规格。英寸乘以 0.0254 换算为米。
+Check `propeller.params` in [drive_7in.json](configs/propulsion/drive_7in.json). Multiply inches by 0.0254 to get meters.
 
-| 桨叶规格 | 字段 | 当前值 |
+| Specification | Field | Default |
 | --- | --- | --- |
-| 直径 | `D` | 0.1778 m（7 英寸） |
-| 螺距 | `P` | 0.1143 m（4.5 英寸） |
-| 叶片数 | `B` | 2 |
+| Diameter | `D` | 0.1778 m (7 in) |
+| Pitch | `P` | 0.1143 m (4.5 in) |
+| Blade count | `B` | 2 |
 
-换用其他桨型时，请先准备新桨的尺寸，以及空气和完全浸水两组静态数据。每组记录**实际转速（rpm）、单桨推力（N）、负载阻矩（N·m）**。分别保留两组的有效转速范围，水中缺测点不能用空气数据填充。
+For a different propeller, prepare its dimensions and two sets of static measurements, one in air and one fully submerged. Record **actual shaft speed (rpm), thrust per propeller (N), and resisting torque (N·m)**. Keep the valid speed range for each medium separate. Leave missing water measurements unfilled.
 
-接入新桨还需在[桨表加载器](amphisim/calibration/build_tables.py)和[模型装配入口](amphisim/simulation/build.py)注册新表，并让机体四个 `rotors` 的 `propeller` 与新动力配置的 `propeller.id` 一致。运行后查看 `config.json` 中的 `resolved_config.static_table.id`。若仍为 `static_reference_v1`，说明使用的仍是原桨理论表。
+Adding a propeller also requires registering its table in the [table loader](amphisim/calibration/build_tables.py) and [model builder](amphisim/simulation/build.py). Set `propeller` in all four vehicle `rotors` entries to match `propeller.id` in the new propulsion configuration. After a run, check `resolved_config.static_table.id` in `config.json`. A value of `static_reference_v1` means the original theoretical table is still in use.
