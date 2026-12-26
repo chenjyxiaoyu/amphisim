@@ -1,54 +1,61 @@
 {
   "_说明": {
     "scenario": {
-      "切换方法": "下方 scenario 填一个场景名。若要使用场景自带的环境和水面，请删除下方的 environment 和 water_surface 两项，否则它们会覆盖场景默认值。",
-      "静水场景（still_water / still）": {
-        "hover": "PID 空中悬停",
-        "attitude_priority_hover": "姿态优先控制悬停",
-        "near_water_hover": "近水面悬停，启用近水修正",
-        "still_exit": "静水出水",
-        "still_entry": "静水入水",
-        "attitude_priority_inclined_exit": "姿态优先控制，倾斜出水",
-        "attitude_priority_inverted": "倒置姿态恢复与出水"
+      "Choosing a scenario": "Pick a scenario below. Remove environment and water_surface to use its defaults.",
+      "Still-water scenarios (still_water / still)": {
+        "hover": "Air hover (PID)",
+        "attitude_priority_hover": "Air hover (attitude priority)",
+        "near_water_hover": "Hover with near-water correction",
+        "still_exit": "Still-water exit",
+        "still_entry": "Still-water entry",
+        "attitude_priority_inclined_exit": "Inclined exit (attitude priority)",
+        "attitude_priority_inverted": "Inverted recovery and exit"
       },
-      "行波场景（traveling_wave / travel）": {
-        "travel_exit": "规则行波中出水"
+      "Traveling-wave scenarios (traveling_wave / travel)": {
+        "travel_exit": "Regular-wave exit"
       },
-      "波谱场景（finite_depth_spectrum / spectrum）": {
-        "spectrum_exit": "波谱出水，关闭尾流",
-        "dynamic_wake_exit": "动态尾流出水",
-        "distributed_wave_exit": "分布式波浪载荷出水",
-        "sectional_exit": "分段机体水动力出水",
-        "hull_film_exit": "考虑机体残留水的出水",
-        "coupled_exit": "旋翼过渡载荷与动态尾流耦合出水",
-        "blade_film_exit": "考虑桨叶水膜惯量和扭矩的出水",
-        "spectrum_coupled_exit": "综合耦合出水，包含动态尾流、分布式波浪载荷、分段水动力、机体残留水、桨叶水膜和姿态优先控制"
+      "Wave-spectrum scenarios (finite_depth_spectrum / spectrum)": {
+        "spectrum_exit": "Wave-spectrum exit without wake",
+        "dynamic_wake_exit": "Exit with dynamic wake",
+        "distributed_wave_exit": "Exit with distributed wave loads",
+        "sectional_exit": "Exit with sectional hull loads",
+        "hull_film_exit": "Exit with retained hull water",
+        "coupled_exit": "Exit with coupled rotor loads and wake",
+        "blade_film_exit": "Exit with blade-film inertia and torque",
+        "spectrum_coupled_exit": "Full wave-spectrum exit with coupled loads and wake"
       }
     },
-    "contact_model": "桨心曲线 hub_curve 或桨盘浅浸 disk_shallow。姿态优先场景对两者统一使用 load_aware，独立 PID 场景保留原控制。",
+    "control_protocol": "Set research_v1 to select a research controller. It requires limited observations.",
+    "control_mode": "With research_v1, use pid for PID or load_aware for load-aware control.",
+    "observation_mode": "Use limited with research_v1. The controller reads vehicle state, rotor speeds, and wet/dry signals.",
+    "Limited-observation PID": "At the top level, set control_protocol to research_v1, control_mode to pid, and observation_mode to limited.",
+    "contact_model": "hub_curve (hub-based) or disk_shallow (disk-based).",
     "environment": {
-      "still_water": "静水，默认模式 still。悬停场景仅支持静水模式。",
-      "traveling_wave": "规则行波，默认模式 travel。振幅 0.035 米，周期 1.4 秒，方向 90 度。",
-      "finite_depth_spectrum": "有限水深波谱，默认模式 spectrum。有效波高 0.1 米，周期 0.8 秒，水深 1 米，方向 35 度，随机种子 15。"
+      "still_water": "Still water (still). Required for hover scenarios.",
+      "traveling_wave": "Traveling wave (travel). Defaults are 0.035 m amplitude, 1.4 s period, and 90° direction.",
+      "finite_depth_spectrum": "Wave spectrum (spectrum). Defaults are 0.1 m significant height, 0.8 s period, 1 m depth, 35° direction, and seed 15."
     },
     "water_surface.mode": {
-      "参数填写": "参数与 mode 同级。环境已提供的参数可省略。自定义 uniform、finite 或 random 时，可从 still_water 环境开始，使用出水场景并补齐下列参数。长度单位为米，周期为秒，方向为度。",
-      "still": "静水。可用 height_m 设置水面高度，默认 0。",
-      "travel": "规则行波。填写振幅 amplitude_m、周期 period_s、方向 direction_deg。",
-      "uniform": "整个水面同步升降。填写振幅 amplitude_m、周期 period_s。",
-      "finite": "有限水深规则波。填写波高 height_m、水深 depth_m、周期 period_s、方向 direction_deg。此处波高为振幅的两倍。",
-      "random": "随机波，默认生成 8 个分量。填写 period_s、direction_deg、随机种子 seed，另从振幅 amplitude_m 和有效波高 significant_height_m 中选一项。",
-      "spectrum": "有限水深波谱，默认生成 48 个分量。填写有效波高 significant_height_m、水深 depth_m、period_s、direction_deg 和随机种子 seed。"
+      "Setting parameters": "Set fields beside mode. For uniform, finite, or random, use still_water and an exit scenario. Units are m, s, and degrees.",
+      "still": "Set height_m (default 0).",
+      "travel": "Set amplitude_m, period_s, and direction_deg.",
+      "uniform": "Set amplitude_m and period_s. The whole surface rises and falls together.",
+      "finite": "Set height_m, depth_m, period_s, and direction_deg. Height is twice the amplitude.",
+      "random": "Set period_s, direction_deg, seed, and either amplitude_m or significant_height_m. Default is 8 components.",
+      "spectrum": "Set significant_height_m, depth_m, period_s, direction_deg, and seed. Default is 48 components."
     },
-    "timing.dt_s": "物理仿真步长，单位为秒。0.001 秒即 1 毫秒。",
-    "timing.control_period_s": "控制器更新周期，单位为秒，须为物理步长的正整数倍。0.001 秒对应 1000 Hz。",
-    "timing.duration_s": "仿真总时长，单位为秒，须覆盖完整参考轨迹，并为物理步长的整数倍。",
-    "recording.level": "归档级别。full 保存完整数据，支持三维回放和推力面板。trajectory 仅保存轨迹相关数据，summary 仅保存摘要。",
-    "recording.plots": "仿真结束时是否生成静态图。true 开启，false 关闭。关闭后仍可从完整归档回放。",
-    "output_root": "仿真输出根目录，相对路径以本文件所在目录为准。每次运行新建一个子目录，自动回放时请与 replay.json 的输出根目录对应。"
+    "timing.dt_s": "Physics time step in seconds (0.001 s = 1 ms).",
+    "timing.control_period_s": "Control period in seconds. Must be a positive multiple of dt_s.",
+    "timing.duration_s": "Run time in seconds. Use a multiple of dt_s that covers the full reference.",
+    "recording.level": "full for 3D replay and thrust plots, trajectory for motion only, summary for run results.",
+    "recording.plots": "Set true to generate static plots after the run.",
+    "output_root": "Each run gets a subdirectory here. Paths are relative to this file. Match output_root in replay.json."
   },
 
   "scenario": "spectrum_coupled_exit",
+  "control_protocol": "research_v1",
+  "control_mode": "pid",
+  "observation_mode": "limited",
   "contact_model": "hub_curve",
   "environment": "finite_depth_spectrum",
   "water_surface": {
