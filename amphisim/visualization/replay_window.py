@@ -23,17 +23,20 @@ class Playback:
             return
         frame = self.frame(self.clock.target())
         self.update(frame)
-        slider = self.slider
-        events = slider.eventson
-        try:
-            slider.eventson = False
-            slider.set_val(frame.time_s)
-        finally:
-            slider.eventson = events
+        self._set_time(frame.time_s)
         self.canvas.draw()
         self.displayed = frame.time_s
         if self.displayed == self.clock.end:
             self.clock.pause(self.displayed)
+
+    def _set_time(self, time_s):
+        slider = self.slider
+        events = slider.eventson
+        try:
+            slider.eventson = False
+            slider.set_val(time_s)
+        finally:
+            slider.eventson = events
 
     def _schedule(self, *, in_timer=False):
         if self.closed or not self.clock.playing:
@@ -77,6 +80,9 @@ class Playback:
         self.clock.pause(time_s)
         if self.displayed != self.clock.target():
             self.refresh()
+        elif self.slider.val != self.displayed:
+            self._set_time(self.displayed)
+            self.canvas.draw()
         if playing and self.displayed < self.clock.end:
             self.clock.play()
         self._schedule()
@@ -102,7 +108,14 @@ class Playback:
     def end_drag(self, event=None):
         if self.dragging:
             self.dragging = False
-            self.seek(self.slider.val)
+            # Slider updates on motion, but a release may carry a newer coordinate.
+            target = self.slider.val
+            if event is not None:
+                if event.inaxes is self.slider.ax and event.xdata is not None:
+                    target = event.xdata
+                else:
+                    target = self.slider.ax.transData.inverted().transform((event.x, event.y))[0]
+            self.seek(target)
             if self.resume and self.displayed < self.clock.end:
                 self.toggle()
 
@@ -173,9 +186,7 @@ def show(replay, clock, hide_actual, draw_scene, draw_waves, draw_thrust):
         if event.key == "w" and wave_panels:
             return change_panel("Waves")
         if event.key == "c":
-            local = replay.archive.assessment.get("crossings", {}).get("local", {})
-            times = (item["time_s"] for events in local.values() for item in events)
-            first = min((t for t in times if clock.start <= t <= clock.end), default=None)
+            first = replay.first_crossing()
             if first is not None:
                 player.seek(first)
             return

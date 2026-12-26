@@ -3,6 +3,8 @@
 from math import ceil, floor, isfinite
 from time import monotonic
 
+DEFAULT_TARGET_FPS = 60
+
 
 def validate_target_fps(value):
     if type(value) is not int or not 1 <= value <= 120:
@@ -11,7 +13,7 @@ def validate_target_fps(value):
 
 
 class ReplayClock:
-    def __init__(self, start, end, speed, target_fps=60, *, now=monotonic):
+    def __init__(self, start, end, speed, target_fps=DEFAULT_TARGET_FPS, *, now=monotonic):
         self.start, self.end = float(start), float(end)
         self.period = 1. / validate_target_fps(target_fps)
         self.now = now

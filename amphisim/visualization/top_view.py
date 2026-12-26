@@ -3,6 +3,7 @@
 import numpy as np
 from matplotlib.collections import LineCollection, PolyCollection
 from matplotlib.patches import FancyArrowPatch
+from matplotlib.textpath import TextToPath
 
 
 class TopView:
@@ -35,6 +36,7 @@ class TopView:
         self.heading = FancyArrowPatch((0., 0.), (0., 0.), arrowstyle="-|>", mutation_scale=14,
                                        color="#c33936", lw=2, shrinkA=0, shrinkB=0, zorder=7)
         axis.add_patch(self.heading)
+        self.label_sizes = {}
         self.labels = [
             axis.annotate("", (0., 0.), xytext=(0, 0), textcoords="offset points",
                           ha="center", va="center", weight="bold", fontsize=9, zorder=8,
@@ -52,13 +54,19 @@ class TopView:
             label.set_text(name)
             label.set_color(color)
             sx, sy = np.where(hub >= center, 1, -1)
-            offsets = [(dx * sx, dy * sy) for dx in (21, -21) for dy in (15, -15, 32, -32)]
-            for offset in offsets:
-                x, y = point + offset
-                if all(abs(x - u) >= 24 or abs(y - v) >= 16 for u, v in occupied):
-                    label.set_position(offset)
-                    occupied.append((x, y))
-                    break
+            if name not in self.label_sizes:
+                width, height, _ = TextToPath().get_text_width_height_descent(
+                    name, label.get_fontproperties(), ismath=False)
+                self.label_sizes[name] = (width / 2 + 4, max(8, height / 2 + 4))
+            w, h = self.label_sizes[name]
+            dx, dy = sx * (w + 10), sy * (h + 7)
+            x, y = point + (dx, dy)
+            # Step outwards past each conflicting text box, never moving the anchor.
+            for u, v, a, b in sorted(occupied, key=lambda box: sy * box[1]):
+                if abs(x - u) < w + a and abs(y - v) < h + b:
+                    y = v + sy * (h + b)
+            label.set_position((dx, y - point[1]))
+            occupied.append((x, y, w, h))
 
     def _surface(self, grid):
         if grid is None:

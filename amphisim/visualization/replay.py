@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .replay_clock import ReplayClock, validate_target_fps
+from .replay_clock import DEFAULT_TARGET_FPS, ReplayClock, validate_target_fps
 from .airframe import AIR, WATER, Airframe, shadows, split_surface
 from amphisim.vehicle.geometry import replay_pose
 from amphisim.environment.spectrum import Components
@@ -81,6 +81,13 @@ class Replay:
             center[2] = (bottom + top) / 2
             half = max(half, (top - bottom) / 2, center[2] - low[2], high[2] - center[2])
         self.bounds = np.array([center - half, center + half])
+
+    def first_crossing(self):
+        """Earliest recorded local crossing inside the replay interval, if any."""
+        local = self.archive.assessment.get("crossings", {}).get("local", {})
+        times = (item.get("time_s") for events in local.values() for item in events)
+        return min((t for t in times if type(t) in (int, float) and self.time[0] <= t <= self.time[-1]),
+                   default=None)
 
     def frame(self, time_s):
         if not np.isfinite(time_s) or not self.time[0] <= time_s <= self.time[-1]:
@@ -358,7 +365,7 @@ class ReplayOptions:
     plots_dir: Path | None
     video: Path | None
     combined_video: Path | None
-    target_fps: int = 60
+    target_fps: int = DEFAULT_TARGET_FPS
 
 
 def load_config(path):
@@ -379,7 +386,7 @@ def load_config(path):
     window = data.pop("window", True)
     speed = data.pop("speed", 1.)
     fps = data.pop("fps", 24)
-    target_fps = validate_target_fps(data.pop("target_fps", 60))
+    target_fps = validate_target_fps(data.pop("target_fps", DEFAULT_TARGET_FPS))
     water_alpha = data.pop("water_alpha", .40)
     if type(water_alpha) not in (float, int) or not 0 <= water_alpha <= 1:
         raise ValueError("water_alpha: expected a number from 0 to 1")
@@ -440,7 +447,8 @@ def main(argv=None):
     parser.add_argument("--export-views", action="store_true")
     parser.add_argument("--hide-actual", action="store_true")
     parser.add_argument("--plots-dir", type=Path)
-    parser.add_argument("--target-fps", type=int, default=60, help="Window request rate (1–120 Hz)")
+    parser.add_argument("--target-fps", type=int, default=DEFAULT_TARGET_FPS,
+                        help="Window request rate (1–120 Hz)")
     parser.add_argument("--fps", type=int, default=24)
     parser.add_argument("--speed", type=float, default=1.)
     tokens = sys.argv[1:] if argv is None else argv
@@ -471,7 +479,7 @@ def main(argv=None):
     return 0
 
 
-def play(replay, speed, hide_actual, *, target_fps=60):
+def play(replay, speed, hide_actual, *, target_fps=DEFAULT_TARGET_FPS):
     clock = ReplayClock(replay.time[0], replay.time[-1], speed, target_fps)
     from .replay_window import show
 
