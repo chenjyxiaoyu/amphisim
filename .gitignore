@@ -13,3 +13,7 @@ conftest.py
 .pytest_cache/
 .coverage*
 htmlcov/
+
+# Keep only the README demo in the published docs directory.
+/docs/*
+!/docs/amphisim.gif

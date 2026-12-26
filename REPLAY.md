@@ -24,7 +24,12 @@ scenario 和 environment 分别引用 configs/scenarios 和 configs/environments
 ## 选择回放方式
 
 - 查看运动、波面和推力时使用下文的三维回放。默认波谱预设可以直接生成所需的 `full` 归档。
-- 独立核对控制器指令或仿真器轨迹时，请使用[研究协议示例](README.md#控制器对照)生成完整归档，再执行[双向回放](README.md#双向回放)。仅能打开三维画面的归档可能缺少独立复算所需的决策帧。
+- 独立复算控制器或物理对象时，请在仿真配置中设置 `"control_protocol": "research_v1"`，并从头运行、保留 `full` 归档。将下列命令中的 `RUN_DIR` 替换为本次仿真的 `output_dir`。普通三维回放所需的归档可能缺少独立复算的输入。
+
+```bash
+python -m amphisim.replay_inputs control RUN_DIR
+python -m amphisim.replay_inputs plant RUN_DIR --resources .
+```
 
 ## 回放
 
