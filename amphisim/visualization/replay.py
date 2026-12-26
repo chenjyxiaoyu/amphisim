@@ -3,12 +3,12 @@
 import argparse
 import json
 import sys
-from time import monotonic
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
+from .replay_clock import ReplayClock, validate_target_fps
 from .airframe import AIR, WATER, Airframe, shadows, split_surface
 from amphisim.vehicle.geometry import replay_pose
 from amphisim.environment.spectrum import Components
@@ -117,6 +117,8 @@ class Replay:
             from scipy.ndimage import map_coordinates
 
             wake, index = self.wake, frame.wake_frame
+            if wake is None:
+                raise ValueError("wake frame requires an archived wake grid")
             ij = ((xy - wake["lower_xy_m"][index]) / wake["dx_m"])[..., ::-1]
             height = wake["height_m"][index]
             if "rate_mps" in wake:
@@ -157,12 +159,16 @@ def draw_water(axes, replay, x, y, height):
 
 
 def draw_waves(panels, replay, time_s):
+    _draw_waves_frame(panels, replay, replay.frame(time_s))
+
+
+def _draw_waves_frame(panels, replay, frame):
     from matplotlib.colors import LinearSegmentedColormap
 
     chart, scale, *profiles = panels
     for axis in panels:
         axis.clear()
-    frame = replay.frame(time_s)
+    time_s = frame.time_s
     x, y, height = water_grid(replay, frame, 101)
     cm = height * 100
     center = replay.water_center * 100
@@ -182,7 +188,7 @@ def draw_waves(panels, replay, time_s):
                        fontsize=9, bbox=dict(facecolor="white", alpha=.85, edgecolor="none", pad=1))
     for i, axis in enumerate(profiles):
         label = "XY"[i]
-        distance = np.linspace(*replay.bounds[:, i], 201)
+        distance = np.linspace(replay.bounds[0, i], replay.bounds[1, i], 201)
         line = np.tile(frame.position_m[:2], (len(distance), 1))
         line[:, i] = distance
         values = replay.elevation(frame, line) * 100
@@ -216,9 +222,14 @@ def draw_parts(axes, parts, colors, body_count, *, submerged):
 
 
 def draw(axes, replay, time_s, *, top=False, hide_actual=False, section=False, perspective=True):
+    _draw_frame(axes, replay, replay.frame(time_s), top=top, hide_actual=hide_actual,
+                section=section, perspective=perspective)
+
+
+def _draw_frame(axes, replay, frame, *, top=False, hide_actual=False, section=False, perspective=True):
     from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
-    frame = replay.frame(time_s)
+    time_s = frame.time_s
     axes.clear()
     axes.computed_zorder = False
     limits = replay.bounds.T
@@ -263,7 +274,11 @@ def draw(axes, replay, time_s, *, top=False, hide_actual=False, section=False, p
 
 
 def draw_thrust(axis, replay, time_s):
-    frame = replay.frame(time_s)
+    _draw_thrust_frame(axis, replay, replay.frame(time_s))
+
+
+def _draw_thrust_frame(axis, replay, frame):
+    time_s = frame.time_s
     axis.clear()
     for rotor, curve, value in zip(frame.rotor_ids, replay.history["T"].T, frame.thrust_N, strict=True):
         axis.plot(replay.time, curve, linewidth=1.3, label=f"{rotor}  {value:.4f} N")
@@ -343,6 +358,7 @@ class ReplayOptions:
     plots_dir: Path | None
     video: Path | None
     combined_video: Path | None
+    target_fps: int = 60
 
 
 def load_config(path):
@@ -363,6 +379,7 @@ def load_config(path):
     window = data.pop("window", True)
     speed = data.pop("speed", 1.)
     fps = data.pop("fps", 24)
+    target_fps = validate_target_fps(data.pop("target_fps", 60))
     water_alpha = data.pop("water_alpha", .40)
     if type(water_alpha) not in (float, int) or not 0 <= water_alpha <= 1:
         raise ValueError("water_alpha: expected a number from 0 to 1")
@@ -394,7 +411,7 @@ def load_config(path):
     replay.water_alpha = water_alpha
     replay.set_view(z_limits)
     return ReplayOptions(replay, window, speed, fps, paths.get("plots_dir"),
-                         paths.get("video"), paths.get("combined_video"))
+                         paths.get("video"), paths.get("combined_video"), target_fps)
 
 
 def run_config(options):
@@ -411,7 +428,7 @@ def run_config(options):
             export_video(replay, path, fps=options.fps, speed=options.speed,
                          combined=path == options.combined_video)
     if options.window:
-        play(replay, options.speed, False)
+        play(replay, options.speed, False, target_fps=options.target_fps)
 
 
 def main(argv=None):
@@ -423,6 +440,7 @@ def main(argv=None):
     parser.add_argument("--export-views", action="store_true")
     parser.add_argument("--hide-actual", action="store_true")
     parser.add_argument("--plots-dir", type=Path)
+    parser.add_argument("--target-fps", type=int, default=60, help="Window request rate (1–120 Hz)")
     parser.add_argument("--fps", type=int, default=24)
     parser.add_argument("--speed", type=float, default=1.)
     tokens = sys.argv[1:] if argv is None else argv
@@ -433,6 +451,7 @@ def main(argv=None):
                 raise ValueError("--config cannot be combined with other options")
             run_config(load_config(args.config))
             return 0
+        validate_target_fps(args.target_fps)
         latest = _latest() if args.run_dir is None else None
         directory = latest.directory if latest else args.run_dir
         if args.plots_dir is not None:
@@ -446,108 +465,17 @@ def main(argv=None):
         if args.export_mp4 is not None:
             export_video(replay, args.export_mp4, fps=args.fps, speed=args.speed, views=args.export_views, hide_actual=args.hide_actual)
         if args.inspect_time is None and args.export_mp4 is None:
-            play(replay, args.speed, args.hide_actual)
+            play(replay, args.speed, args.hide_actual, target_fps=args.target_fps)
     except (ValueError, OSError, RuntimeError) as error:
         parser.exit(2, f"{error}\n")
     return 0
 
 
-def play(replay, speed, hide_actual):
-    import matplotlib.pyplot as plt
-    from matplotlib.widgets import Button, Slider
+def play(replay, speed, hide_actual, *, target_fps=60):
+    clock = ReplayClock(replay.time[0], replay.time[-1], speed, target_fps)
+    from .replay_window import show
 
-    if not np.isfinite(speed) or speed <= 0:
-        raise ValueError("speed must be positive")
-    fig = plt.figure(figsize=(9, 7))
-    fig.subplots_adjust(bottom=.21)
-    panel = fig.add_subplot(111)
-    axis = fig.add_subplot(projection="3d")
-    slider = Slider(fig.add_axes((.2, .08, .68, .03)), "Time", replay.time[0],
-                    max(replay.time[-1], replay.time[0] + 1e-9), valinit=replay.time[0])
-    rate = Slider(fig.add_axes((.2, .035, .68, .03)), "Speed", min(.1, speed), max(4., speed), valinit=speed)
-    button = Button(fig.add_axes((.01, .06, .14, .055)), "Play/Pause")
-    switch = Button(fig.add_axes((.01, .125, .14, .05)), "Thrust [G]")
-    wave_panels = []
-    if replay.has_water:
-        waves_button = Button(fig.add_axes((.17, .125, .14, .05)), "Waves [W]")
-        wave_panels = [fig.add_axes(rect) for rect in (
-            (.075, .29, .39, .53), (.48, .31, .014, .49),
-            (.665, .64, .30, .21), (.665, .29, .30, .21))]
-    timer = fig.canvas.new_timer(interval=40)
-    playing = False
-    last_tick = monotonic()
-    top, section, perspective = False, False, True
-    view = "3D"
-    fig.suptitle("Space play/pause · C first crossing · T top · G thrust · S section · P projection", fontsize=9)
-
-    def redraw(value):
-        time_s = min(value, replay.time[-1])
-        panel.set_visible(view == "Thrust")
-        axis.set_visible(view == "3D")
-        for chart in wave_panels:
-            chart.set_visible(view == "Waves")
-        if view == "Waves":
-            draw_waves(wave_panels, replay, time_s)
-        elif view == "Thrust":
-            draw_thrust(panel, replay, time_s)
-        else:
-            draw(axis, replay, time_s, top=top, hide_actual=hide_actual,
-                 section=section, perspective=perspective)
-        fig.canvas.draw_idle()
-
-    def change_panel(target):
-        nonlocal view
-        view = "3D" if view == target else target
-        switch.label.set_text("3D [G]" if view == "Thrust" else "Thrust [G]")
-        if wave_panels:
-            waves_button.label.set_text("3D [W]" if view == "Waves" else "Waves [W]")
-        redraw(slider.val)
-
-    def toggle(_):
-        nonlocal playing, last_tick
-        playing = not playing
-        last_tick = monotonic()
-
-    def tick():
-        nonlocal last_tick, playing
-        if playing:
-            now = monotonic()
-            target = slider.val + (now - last_tick) * rate.val
-            last_tick = now
-            playing = target < replay.time[-1]
-            slider.set_val(min(replay.time[-1], target))
-
-    def key(event):
-        nonlocal top, section, perspective
-        if event.key == " ":
-            toggle(event)
-        elif event.key == "t":
-            top = not top
-        elif event.key == "g":
-            return change_panel("Thrust")
-        elif event.key == "w" and wave_panels:
-            return change_panel("Waves")
-        elif event.key == "s":
-            section = not section
-        elif event.key == "p":
-            perspective = not perspective
-        elif event.key == "c":
-            local = replay.archive.assessment["crossings"].get("local", {})
-            times = [item["time_s"] for events in local.values() for item in events]
-            if times:
-                slider.set_val(min(times))
-        redraw(slider.val)
-
-    slider.on_changed(redraw)
-    button.on_clicked(toggle)
-    switch.on_clicked(lambda _: change_panel("Thrust"))
-    if wave_panels:
-        waves_button.on_clicked(lambda _: change_panel("Waves"))
-    fig.canvas.mpl_connect("key_press_event", key)
-    timer.add_callback(tick)
-    timer.start()
-    redraw(slider.val)
-    plt.show()
+    show(replay, clock, hide_actual, _draw_frame, _draw_waves_frame, _draw_thrust_frame)
 
 
 if __name__ == "__main__":

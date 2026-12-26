@@ -45,7 +45,7 @@ python -m amphisim.replay_inputs plant RUN_DIR --resources .
 
 ## 无窗口导出
 
-可将 replay.json 完整替换为下例，再执行同一条回放命令。按需删除任意导出字段。plots_dir 生成轨迹、时序和控制 PNG，video 生成三维视频，combined_video 同屏显示三维与推力。speed 为播放倍速，fps 为每秒帧数。已有输出会被保护，重复导出请换新路径。
+可将 replay.json 完整替换为下例，再执行同一条回放命令。按需删除任意导出字段。plots_dir 生成轨迹、时序和控制 PNG，video 生成三维视频，combined_video 同屏显示三维与推力。speed 为播放倍速，fps 只控制导出视频帧率。窗口请求上限 target_fps 默认为 60，接受 1–120 的整数。直接指定归档时可使用 --target-fps 30。实际帧率取决于绘制耗时，慢帧会跳到当前播放时刻。已有输出会被保护，重复导出请换新路径。
 
 ```json
 {
