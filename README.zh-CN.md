@@ -6,7 +6,7 @@
 
 ![四旋翼在波浪中出水的回放示例](docs/amphisim.gif)
 
-[快速开始](#快速开始) · [切换场景](#切换场景) · [修改整机重量](#修改整机重量) · [更换螺旋桨](#更换螺旋桨)
+[快速开始](#快速开始) · [切换场景](#切换场景) · [修改控制器](#修改控制器) · [修改整机重量](#修改整机重量) · [更换螺旋桨](#更换螺旋桨)
 
 ## 快速开始
 
@@ -54,6 +54,114 @@ python -m amphisim.visualization.replay
 默认运行 10 秒综合波谱出水。可改 `water_surface.significant_height_m`（有效波高，米）、`period_s`（周期，秒）和 `seed`（随机种子）。如果改用静水等其他场景，请同时删除顶层的 `environment` 和 `water_surface`，让新场景使用自己的环境。
 
 结果保存在终端显示的 `output_dir`。默认回放会从 `runs/json/` 打开最新的完整归档。综合波谱场景完整记录一次约占 800 MiB。只看摘要可将 `recording.level` 改为 `summary`，需要三维回放时用 `full`。
+
+## 修改控制器
+
+### 切换算法和调参
+
+[静水出水预设](configs/scenarios/still_exit.json)使用理想观测的 `pid`，[综合波谱出水预设](configs/scenarios/spectrum_coupled_exit.json)使用受限观测的 `load_aware`。比较算法时，先让两者在同一场景、同一观测条件下运行。
+
+在仓库根目录新建 `control-run.json`，复制以下完整配置。它从 `still_exit` 继承机体、参考轨迹和仿真时长，独立于 `simulation.json`。
+
+```json
+{
+  "scenario": "still_exit",
+  "control_protocol": "research_v1",
+  "control_mode": "load_aware",
+  "observation_mode": "limited",
+  "limited_sensor": {"period_s": 0.001, "delay_s": 0.0, "max_age_s": 0.008},
+  "timing": {"dt_s": 0.001, "control_period_s": 0.001},
+  "control": {"kp_per_s2": 8.0, "kd_per_s": 5.0, "ki_per_s3": 2.0},
+  "recording": {"level": "full", "plots": false},
+  "output_root": "runs/control"
+}
+```
+
+```bash
+python -m amphisim.six_dof --config control-run.json
+```
+
+先记录终端的 `output_dir`，再只把 `control_mode` 改为 `"pid"`，重复同一命令。每次都会在 `runs/control/` 下创建新目录。保留 `research_v1` 和 `limited`，让两个控制器都通过受限接口接收观测。
+
+| 想调整什么 | 在哪里改 |
+| --- | --- |
+| 高度跟踪 | 在 `control-run.json` 的 `control` 中，`kp_per_s2` 对应高度误差，`kd_per_s` 对应垂向速度误差，`ki_per_s3` 对应高度误差积分。可先只把 `kp_per_s2` 从 8 改为 9，观察超调和稳定时间。 |
+| 控制频率 | `timing.control_period_s` 必须为物理步长 `dt_s` 的正整数倍。保持 1 ms 步长，改控制周期为 `0.005` 即 200 Hz，两次更新之间保持上次指令。 |
+| 姿态响应 | [configs/controller.json](configs/controller.json) 是共享配置。`pid` 用 `attitude_kp`、`attitude_kd`，`load_aware` 用 `priority_attitude_kp`、`priority_attitude_kd`，三项依次对应机体 X、Y、Z 轴。 |
+| 水平位置保持 | 在运行配置顶层加 `"horizontal_position_hold": true`。`pid` 使用场景的 `position_control`，`load_aware` 使用共享配置中的 `priority_xy_pid`（顺序为 P、D、I）和 `priority_tilt_deg`。 |
+
+内置控制器的 `controller_params` 只接受空对象，可直接省略。改动共享配置会影响其他场景，做对照前请记录原值。
+
+### 接入自己的算法
+
+直接修改现有算法时，PID 从 [AirPID.compute()](amphisim/control/controller.py) 入手，`load_aware` 的上层控制律从 [AttitudePriority.request()](amphisim/control/attitude_priority.py) 入手。若要改下层逻辑，分别查看[旋翼负载估计](amphisim/control/load_aware.py)、[推力分配](amphisim/control/allocation.py)和[占空比反查](amphisim/control/command.py)。
+
+**只改上层控制律**时，可复用 `load_aware` 的负载估计、推力分配和占空比反查。先注册一个与原算法输出一致的副本，再逐步修改它。
+
+<details>
+<summary>展开查看可运行的 my_load_aware 示例</summary>
+
+在 [registry.py](amphisim/control/registry.py) 的 `RESEARCH_CONTROLLERS = MappingProxyType({` **之前**加入以下代码。所需的类和函数已在文件中导入。
+
+```python
+class MyLaw:
+    def __init__(self, base):
+        self.base = base
+
+    def request(self, observation, reference, state, dt, *, buoyancy_N, added_mass_kg):
+        demand = self.base.request(
+            observation, reference, state, dt,
+            buoyancy_N=buoyancy_N, added_mass_kg=added_mass_kg,
+        )
+        return demand
+
+
+def make_my_controller(setup, params):
+    args = setup.load_aware_arguments()
+    args["law"] = MyLaw(args["law"])
+    return LoadAwarePolicy(**args)
+```
+
+在同一文件的 `RESEARCH_CONTROLLERS` 字典**内部**添加一项，保留原有条目。
+
+```python
+    "my_load_aware": Registration(
+        1, 1, LoadAwareState, empty_parameters, make_my_controller,
+        encode_state, decode_load_aware, 0.008, load_aware_status,
+    ),
+```
+
+将 `control-run.json` 的 `control_mode` 改为 `"my_load_aware"`，用相同参数重新运行。先确认与 `load_aware` 的四路指令一致，然后修改 `MyLaw.request()`。参考 [AttitudePriority.request()](amphisim/control/attitude_priority.py) 返回完整的 `Demand`，包括总推力（N）、机体系力矩（N·m）和分配后更新积分所需的状态。调用顺序见 [LoadAwarePolicy](amphisim/control/policies.py)。
+
+把下面两条路径分别换成原版和副本的输出目录，在仓库根目录用 Python 检查四路指令。修改控制律后，允许两组指令出现差异。
+
+```python
+from pathlib import Path
+import numpy as np
+
+def duties(run):
+    with np.load(Path(run) / "history.npz") as history:
+        return history["duty"]
+
+a = duties("runs/control/still_exit_BASE")
+b = duties("runs/control/still_exit_CUSTOM")
+np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-12)
+print("Commands match")
+```
+
+</details>
+
+**整套替换**时，参考 [HoldExample](amphisim/control/registry.py) 实现 `initial_state(initial_duty, start_s)` 和 `compute(frame, state)`。前者初始化控制器状态，后者从 [ControlFrame](amphisim/core/control_port.py) 读取参考、机体观测、轴速（rad/s）、湿干开关和上一指令，返回 `Decision(duty, next_state)`。按 `config.json` 的 `rotor_ids` 顺序输出四个 0 到 1 的电调占空比。用新名称注册工厂、参数校验和状态编解码函数。`hold_example` 只保持指令，适合检查接口。
+
+### 验证修改结果
+
+打开本次输出的 `config.json`，核对 `resolved_config.controller_id`、`resolved_config.scenario.control` 和 `runtime.control_period_s`。比较两次运行的 `assessment.json` 中的穿越时刻和任务判定，以及 `history.npz` 中的高度（`position_world_m[:, 2]`）、转速（`rpm`）和四路指令（`duty`）。
+
+用下面的命令检查当前算法能否根据已记录的观测重现指令。将路径换成本次的 `output_dir`，保留 `full` 归档。回放通过表示指令可复现，控制效果还需结合轨迹判断。
+
+```bash
+python -m amphisim.replay_inputs control runs/control/still_exit_XXXXXXXX
+```
 
 ## 修改整机重量
 

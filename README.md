@@ -6,7 +6,7 @@ Simulate a quadrotor leaving the water, entering it, or hovering in air. Choose 
 
 ![A quadrotor emerging from waves with a live view of rotor thrust](docs/amphisim.gif)
 
-[Quick start](#quick-start) · [Choose a scenario](#choose-a-scenario) · [Set the vehicle mass](#set-the-vehicle-mass) · [Change the propeller](#change-the-propeller)
+[Quick start](#quick-start) · [Choose a scenario](#choose-a-scenario) · [Change the controller](#change-the-controller) · [Set the vehicle mass](#set-the-vehicle-mass) · [Change the propeller](#change-the-propeller)
 
 ## Quick start
 
@@ -55,6 +55,114 @@ python -m amphisim.visualization.replay
 The default scenario simulates 10 seconds of flight in irregular waves. Under `water_surface`, adjust `significant_height_m` (significant wave height in meters), `period_s` (period in seconds), or `seed` (random seed). When switching to a different preset such as still water, remove the top-level `environment` and `water_surface` fields to use that preset’s environment.
 
 The terminal prints the results directory as `output_dir`. By default, replay opens the latest complete replayable run in `runs/json/`. A full recording of the default scenario takes about 800 MiB. Set `recording.level` to `summary` to save space or `full` for 3D replay.
+
+## Change the controller
+
+### Switch algorithms and tune gains
+
+The [still-water exit preset](configs/scenarios/still_exit.json) uses `pid` with ideal observations. The [coupled wave preset](configs/scenarios/spectrum_coupled_exit.json) uses `load_aware` with limited observations. To compare controllers, run both on the same scenario with the same sensor settings.
+
+Save the following as `control-run.json` in the repository root. It inherits the vehicle, reference trajectory, and duration from `still_exit` and runs independently of `simulation.json`.
+
+```json
+{
+  "scenario": "still_exit",
+  "control_protocol": "research_v1",
+  "control_mode": "load_aware",
+  "observation_mode": "limited",
+  "limited_sensor": {"period_s": 0.001, "delay_s": 0.0, "max_age_s": 0.008},
+  "timing": {"dt_s": 0.001, "control_period_s": 0.001},
+  "control": {"kp_per_s2": 8.0, "kd_per_s": 5.0, "ki_per_s3": 2.0},
+  "recording": {"level": "full", "plots": false},
+  "output_root": "runs/control"
+}
+```
+
+```bash
+python -m amphisim.six_dof --config control-run.json
+```
+
+Note the printed `output_dir`, change only `control_mode` to `"pid"`, and repeat the command. Each run creates a new directory under `runs/control/`. Keep `research_v1` and `limited` so both controllers use the same restricted observation interface.
+
+| What to tune | Where to change it |
+| --- | --- |
+| Height tracking | In the `control` section of `control-run.json`, `kp_per_s2` acts on height error, `kd_per_s` on vertical velocity error, and `ki_per_s3` on accumulated height error. Try changing only `kp_per_s2` from 8 to 9 and compare overshoot and settling time. |
+| Update rate | Set `timing.control_period_s` to a positive integer multiple of the physics step `dt_s`. With a 1 ms step, a period of `0.005` gives 200 Hz. The simulator holds the last command between updates. |
+| Attitude response | In the shared [configs/controller.json](configs/controller.json), `pid` uses `attitude_kp` and `attitude_kd`. The `load_aware` controller uses `priority_attitude_kp` and `priority_attitude_kd`. Each array follows body X, Y, Z order. |
+| Horizontal position hold | Add `"horizontal_position_hold": true` at the top level of the run file. Tune the scenario’s `position_control` for `pid`, or the shared `priority_xy_pid` (P, D, I order) and `priority_tilt_deg` for `load_aware`. |
+
+Omit `controller_params` for the built-in controllers. They accept only an empty object there. Save the original shared settings before editing them, as changes affect other scenarios.
+
+### Add your own algorithm
+
+To edit an existing algorithm, start with [AirPID.compute()](amphisim/control/controller.py) for PID or [AttitudePriority.request()](amphisim/control/attitude_priority.py) for the upper law in `load_aware`. For changes to the lower stages, see the [rotor load estimator](amphisim/control/load_aware.py), [thrust allocator](amphisim/control/allocation.py), and [duty conversion](amphisim/control/command.py).
+
+**To replace only the upper control law**, reuse the load estimator, thrust allocation, and duty conversion in `load_aware`. Register a copy that reproduces the original outputs before changing the law.
+
+<details>
+<summary>Show the working my_load_aware example</summary>
+
+In [registry.py](amphisim/control/registry.py), insert the following code **before** `RESEARCH_CONTROLLERS = MappingProxyType({`. The file already imports the required classes and functions.
+
+```python
+class MyLaw:
+    def __init__(self, base):
+        self.base = base
+
+    def request(self, observation, reference, state, dt, *, buoyancy_N, added_mass_kg):
+        demand = self.base.request(
+            observation, reference, state, dt,
+            buoyancy_N=buoyancy_N, added_mass_kg=added_mass_kg,
+        )
+        return demand
+
+
+def make_my_controller(setup, params):
+    args = setup.load_aware_arguments()
+    args["law"] = MyLaw(args["law"])
+    return LoadAwarePolicy(**args)
+```
+
+Add this entry **inside** the `RESEARCH_CONTROLLERS` dictionary in the same file. Keep the existing entries.
+
+```python
+    "my_load_aware": Registration(
+        1, 1, LoadAwareState, empty_parameters, make_my_controller,
+        encode_state, decode_load_aware, 0.008, load_aware_status,
+    ),
+```
+
+Set `control_mode` to `"my_load_aware"` in `control-run.json` and rerun with identical settings. Check that all four duty commands match `load_aware`, then edit `MyLaw.request()`. Follow [AttitudePriority.request()](amphisim/control/attitude_priority.py) to return a complete `Demand`, including total thrust (N), body moments (N·m), and the state needed for integral feedback after allocation. See [LoadAwarePolicy](amphisim/control/policies.py) for the call sequence.
+
+Replace the paths below with the original and custom run directories. Run this Python check from the repository root. Once you change the law, the commands may differ.
+
+```python
+from pathlib import Path
+import numpy as np
+
+def duties(run):
+    with np.load(Path(run) / "history.npz") as history:
+        return history["duty"]
+
+a = duties("runs/control/still_exit_BASE")
+b = duties("runs/control/still_exit_CUSTOM")
+np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-12)
+print("Commands match")
+```
+
+</details>
+
+**To replace the whole controller**, follow [HoldExample](amphisim/control/registry.py). Implement `initial_state(initial_duty, start_s)` to initialize the controller state. In `compute(frame, state)`, read the reference, body measurements, shaft speeds (rad/s), wet switches, and previous command from [ControlFrame](amphisim/core/control_port.py). Return `Decision(duty, next_state)` with four ESC duty fractions in [0, 1], ordered by `rotor_ids` in `config.json`. Register a new name, factory, parameter validator, and state encoder and decoder. The built-in `hold_example` simply holds the command for interface checks.
+
+### Verify your changes
+
+Check `resolved_config.controller_id`, `resolved_config.scenario.control`, and `runtime.control_period_s` in the run’s `config.json`. Compare crossing times and mission checks in `assessment.json`, then inspect height (`position_world_m[:, 2]`), rotor speed (`rpm`), and commands (`duty`) in `history.npz`.
+
+Use the command below to replay recorded observations through the current controller. Replace the sample path with the printed `output_dir` and keep `full` recording enabled. A successful replay confirms command reproducibility. Use the flight trajectory to judge control performance.
+
+```bash
+python -m amphisim.replay_inputs control runs/control/still_exit_XXXXXXXX
+```
 
 ## Set the vehicle mass
 
